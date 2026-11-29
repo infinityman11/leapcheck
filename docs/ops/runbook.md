@@ -1,7 +1,7 @@
 # LeapCheck operations runbook
 
-Status: v3 (2026-11-19)
-Related: `docs/07-interfaces.md` (CLI and JSON contract), `.github/workflows/ci.yml`, `.github/workflows/scan.yml`, `lists/README.md` (slug lists), `docs/qa/test-plan.md`.
+Status: v5 (2026-11-29)
+Related: `docs/07-interfaces.md` (CLI and JSON contract), `.github/workflows/ci.yml`, `.github/workflows/scan.yml`, `.github/workflows/scan-shard.yml`, `.github/workflows/accuracy.yml`, `.github/workflows/site-health.yml`, `.github/workflows/ops-alert.yml`, `.github/workflows/dependabot-automerge.yml`, `.github/workflows/plugin-release.yml`, `lists/README.md` (slug lists), `docs/qa/test-plan.md`.
 
 ## 1. Run a scan locally
 
@@ -44,7 +44,7 @@ Run a nightly-style scan in GitHub: Actions → "Nightly scan" → "Run workflow
 
 ## 2. Nightly scan: incremental and full
 
-The nightly workflow (`.github/workflows/scan.yml`) has four jobs: **plan → build → scan (N shards) → publish**. The published site lives on the `site` branch (one generated commit, force-pushed each run); the host deploys that branch. No job uses any secret.
+The nightly workflow (`.github/workflows/scan.yml`) runs **plan → build → scan (N shards, `scan-shard.yml`) → retry of failed shards → publish → deploy check**. The published site lives on the `site` branch (one generated commit, force-pushed each run); the host deploys that branch. No job uses any secret.
 
 ### How incremental works
 1. **plan** reads the lists (`lists/top-plugins.json` and, if present, `lists/top-themes.json`; format in `lists/README.md`), fetches the `site` branch read-only and lists the files under `v1/`.
@@ -54,12 +54,23 @@ The nightly workflow (`.github/workflows/scan.yml`) has four jobs: **plan → bu
 4. If the API cannot be reached, an entry that already has published results is left for the next run (`unresolved_deferred`); a never-scanned entry is scanned and `scan-wp` resolves the version itself. After 5 failed lookups in a row the plan stops calling the API.
 5. **scan** shards stop starting new scans after `SCAN_BUDGET_MIN` (290 min), so export and upload always finish before the 330-minute job limit. Entries not started are counted as `deferred` and are picked up by the next run automatically (they are still missing from the site).
 6. **publish** starts from the previous site's `v1/` tree (only `v1/`, never its HTML), overlays the new shard JSON, and merges each package's `index.json` (union of the published and new versions, `latest` = highest version), so earlier results and version history are kept. It writes `v1/_meta.json`, validates that `public/` holds only regular `.json` files under `v1/` (no HTML, scripts or symlinks), and only then runs `leapcheck site` to generate the HTML. Only our engine writes HTML.
-7. Publish runs even if some shards failed: a failed shard only means its entries keep their previous results and are retried next run. The workflow run still shows red. If no shard produced any output, nothing is published.
+7. Publish runs even if some shards failed after their retry: a failed shard only means its entries keep their previous results and are retried next run. The workflow run still shows red. If no shard produced any output, nothing is published.
+8. When there is nothing new to scan, build and publish still run (scan is skipped): the site, `v1/_meta.json` and `v1/php-versions.json` are regenerated every night, so `generated_at` stays fresh and content changes go live.
+
+### Self-healing (automatic, no person needed)
+- **Per package:** each download or scan is tried up to 3 times (backoff 30 s, then 90 s). Not retried: a 20-minute timeout, a 404, a version not published on WordPress.org, or a WordPress.org API error for a closed package. After the last attempt the entry is recorded as a failed run and the shard goes on. `retried_attempts` is counted in the shard stats and `_meta.json`.
+- **Per shard:** a shard job that fails (mostly-failed scans, crash, timeout) is rerun once in the same run (`Find failed shards` → `Retry / Retry shard N`, which overwrites that shard's artifacts). A full pass counts as complete when every failed shard succeeded on retry.
+- **Publish never ships a broken or partial site.** It aborts, leaving the `site` branch untouched, when any of these fails: JSON validation; required generated files (`index.html`, `sitemap.xml`, `robots.txt`, `vercel.json`, `plugins/index.html`, `guides/index.html`, `v1/_meta.json`, `v1/php-versions.json`, the plugin zip); a parseable sitemap with URLs; no symlinks; **file count ≤ `MAX_SITE_FILES`** (30,000); **packages on the site (plugins + themes) not down more than 10%** versus the previous `_meta.json`; **scan success rate (`scanned_ok` / (`scanned_ok` + `scan_failed`)) not down more than 10% (relative)** versus the previous `_meta.json` (checked when both runs attempted at least 20 scans; raw `scanned_ok` is not comparable between a full and an incremental night). The push uses `--force-with-lease` against the commit read at the start of publish, so a branch that moved meanwhile is never overwritten; network errors are retried 3 times.
+- **Deploy check:** after the push, the run waits up to 30 minutes for the live `/v1/_meta.json` to show this run's `run_id`.
+
+### Scan targets from PHP release data
+The PHP versions scanned are data-driven. The plan job fetches `https://www.php.net/releases/active` (which branches have a stable release) and `https://endoflife.date/api/php.json` (release, active-support and security-support dates) with `.github/scripts/php_versions.py`. Fallbacks, in order: the live site's `v1/php-versions.json`, then the checked-in `lists/php-versions.json`. Targets = `BASE_TARGETS` (8.3, 8.4, 8.5) + the targets of the previous build + every newer branch whose X.Y.0 release exists (no RCs). Targets are never removed automatically (at most 6). A change of targets triggers a full rescan; `_meta.json` records `targets` once a full pass with them completes. The merged data is published as `v1/php-versions.json`. Refresh the checked-in fallback occasionally: `python3 -I .github/scripts/php_versions.py fetch --fallback lists/php-versions.json --out lists/php-versions.json`.
 
 ### Full rescan
 Everything in the lists is rescanned (published versions are overwritten; older versions stay) when:
 - the run is started manually with **`force_full` = true** (Actions → "Nightly scan" → "Run workflow" → tick `force_full`), e.g. after a rules or analyzer change you want reflected right away;
 - there is no `site` branch yet, or its `v1/_meta.json` has no `engine_sha`;
+- the scan targets changed (a new PHP release, see above);
 - anything under `engine/` (except `engine/tests/` and `*.md`) or `tools/php/composer.lock` changed since the commit in `engine_sha` (git diff in the plan job; the run annotations show the mode and reason, the plan log lists the changed files).
 
 `v1/_meta.json` (public, part of the site):
@@ -68,8 +79,9 @@ Everything in the lists is rescanned (published versions are overwritten; older 
 |---|---|
 | `engine_sha` | Commit whose engine produced the published latest results. A full rescan that did not finish (a shard failed or entries were deferred) keeps the previous value, so the next run is full again. |
 | `build_sha`, `run_id`, `generated_at` | The commit and workflow run that built this site, and when (UTC). |
-| `mode`, `mode_reason`, `complete` | `full` or `incremental`, why, and whether every shard succeeded with nothing deferred. |
-| `lists`, `counts` | Lists used; `list_entries`, `invalid`, `unavailable`, `unresolved_deferred`, `skipped_unchanged`, `planned`, `planned_release_zip` (planned entries scanned from their release zip, section 2), `scanned_ok`, `scan_failed`, `deferred`, and the totals on the site (`plugins`, `themes`, `versions`). |
+| `mode`, `mode_reason`, `complete` | `full` or `incremental`, why, and whether every shard succeeded (first pass or retry) with nothing deferred. |
+| `targets` | PHP versions every latest result was scanned for (e.g. `["8.3","8.4","8.5","8.6"]`). |
+| `lists`, `counts` | Lists used; `list_entries`, `invalid`, `unavailable`, `unresolved_deferred`, `skipped_unchanged`, `planned`, `planned_release_zip` (planned entries scanned from their release zip, section 2), `scanned_ok`, `scan_failed`, `deferred`, `retried_attempts`, and the totals on the site (`plugins`, `themes`, `versions`). |
 
 Check what the live site was built from: `git fetch origin site && git show FETCH_HEAD:v1/_meta.json | jq .`
 
@@ -123,7 +135,7 @@ leapcheck health --db traces/traces-shard-0/data/shard-0.sqlite
 gh run download <run-id> -n scan-plan -D plan/ && jq . plan/summary.json
 ```
 
-Morning check: open the latest "Nightly scan" run, read each shard's `health-shard-N.json`; any failure rate above 5% (UNVERIFIED threshold) gets an issue.
+There is no manual morning check any more: failures are retried automatically and repeated failures open an `ops-alert` issue (section 2a). Read the traces only when an alert asks for it.
 
 ### When the nightly fails
 | Symptom | Likely cause | Action |
@@ -131,22 +143,49 @@ Morning check: open the latest "Nightly scan" run, read each shard's `health-sha
 | `plan` failed at "Read the previous site build" | GitHub git unreachable | Re-run. Plan refuses to continue, because without the previous site it could not skip anything. |
 | `plan` warns "could not resolve the latest version" | WordPress.org API slow or down | Nothing to do: those entries are retried next run (`unresolved_deferred` in `summary.json`). |
 | `build` failed | engine does not compile | Fix on main; CI should have caught it. |
-| A shard failed at "Fail shard if most scans failed" | network/WordPress.org outage or an engine bug | Read `logs/shard-N.jsonl`. The other shards are still published; this shard's entries keep their previous results and are retried next run. Re-run failed jobs if it cannot wait. |
+| A shard failed at "Fail shard if most scans failed" | network/WordPress.org outage or an engine bug | Retried once automatically (`Retry shard N`). If the retry fails too, read `logs/shard-N.jsonl`. The other shards are still published; this shard's entries keep their previous results and are retried next run. |
+| `publish` failed at "Guards against a broken or shrinking site" | packages on the site or the scan success rate fell more than 10% | Nothing was published. Compare `v1/_meta.json` of the run (log) with the live one; usually a WordPress.org outage (rate) or a lost previous tree (packages). It clears by itself if the cause was transient; otherwise fix the cause. |
+| `publish` failed at "Validate the generated site" | a required page or the sitemap is missing, or too many files | Nothing was published. Missing files: `leapcheck site` bug. Too many files: see section 6. |
+| `Deploy check` failed | the host did not deploy the push within 30 min | Check the latest deployment on the host (Vercel → project → Deployments) and its error. |
 | Shard warns "time budget reached" | shard too large | Fine once in a while (the rest is deferred to the next run). If it happens every night, raise the shard count (max 20). |
 | A shard timed out (5.5 h) | one scan hung past the budget | Should not happen (budget 290 min + 20 min per scan); check `logs/shard-N.jsonl` for the last slug. |
 | `publish` failed at "Start from the previous site's v1/ tree" | `site` branch unreachable | Re-run publish. It refuses to publish without the previous results (that would drop history). |
 | `publish` failed at "Overlay" with duplicate files | two shards wrote the same path | Engine export wrote a file outside `/v1/{ecosystem}/{name}/`; fix export or the merge rule. |
 | `publish` failed at "Overlay": "no new results from any shard" | every shard failed | See the shard logs; the current site stays live. |
 | `publish` failed at "Validate output" | invalid JSON, HTML, symlinks or other files in `public/` before site generation | Engine export bug, or the `site` branch was edited by hand; nothing was published. |
-| Plan says `0 of N entries to scan` | nothing new on WordPress.org | Normal; build, scan and publish are skipped. |
+| Plan says `0 of N entries to scan` | nothing new on WordPress.org | Normal; scan is skipped, the site is rebuilt and republished from the previous results. |
 | Many `scan_failed` with `GET https://downloads.wordpress.org/...{slug}.{version}.zip: status code 404` | the release has no versioned zip (stable tag `trunk` or a differently named tag) and the plan did not get a `download_link` for it (API outage, pinned version) | Fixed for resolved entries by the release-zip path (section 2). A pinned version that 404s does not exist as a zip: remove or correct the pin. |
-| `publish` red at "Publish to the site branch": "over the host limit" | the site has more files than `MAX_SITE_FILES` (30,000) | The site branch was still pushed (scan state is kept), but the host may reject the deployment and keep serving the previous one: check the Vercel deployment. Fix: bundle JSON per package (Next, item 2). |
+| `publish` red at "Validate the generated site": "over the host limit" | the site has more files than `MAX_SITE_FILES` (30,000) | Nothing is pushed (the live site stays as it is; new results are rescanned every night until this is fixed). Fix: bundle JSON per package (Next, item 2), or raise the limit after a measured deployment. |
 
 Rollback: the `site` branch is force-pushed, so roll back on the host: in the Vercel dashboard open the project → Deployments → pick the previous production deployment → "Instant Rollback" / "Promote to Production". The scan never deletes previous deployments. Then fix the cause; the next run publishes again.
 
+## 2a. Alerts, health check, accuracy gate, dependencies, plugin release (automatic)
+
+| What | Workflow | When | On failure |
+|---|---|---|---|
+| Alert issue | `ops-alert.yml` | after every "Nightly scan" and "Site health" run | When a workflow fails **twice in a row** (this run and the previous scheduled/manual run on main), it opens ONE issue labelled `ops-alert`, or comments on the open one, with the run link, the failed jobs and steps, and the error annotations. GitHub emails the repository owner. The issue closes itself when the latest run of both workflows succeeds. Cancelled and skipped runs are ignored. |
+| Live-site health | `site-health.yml` | daily 21:41 UTC, and manually | Home page 200 with content; `sitemap.xml` 200, valid `urlset` with URLs on the site host; 5 random sitemap URLs 200; `/v1/_meta.json` 200 with `generated_at` under 48 h; one plugin's `index.json` and latest result JSON. Second job: the security-support dates stated in `content/guides/*.md` and the site deadline in `engine/src/site.rs` must match the PHP release data (fails on drift, so an outdated date raises the alert). |
+| Accuracy gate | `accuracy.yml` | every push / pull request touching `engine/**` or `tools/php/**` | Scans the 45 hand-verified packages in `engine/tests/golden/golden.json` (PHP 8.4 verdicts; 4 in parallel, about 5-10 min) and fails on any verdict change. Exit 2 means a package could not be downloaded (rerun). Run locally: `engine/tests/golden/check.sh`. A deliberate verdict change (a verified fix) updates `golden.json` in the same commit. A known wrong verdict may be recorded as `"current"` next to the correct `"expected"`; it passes as a known gap until fixed. |
+| Licences | `ci.yml` job "Licences (cargo-deny)" | every push / pull request | `cargo-deny check licenses` with `deny.toml` (pinned release binary, SHA-256 verified). |
+| Workflow lint | `ci.yml` job "Workflows (actionlint)" | every push / pull request | actionlint (pinned, SHA-256 verified), `bash -n` and `py_compile` of the helper scripts. |
+| Dependencies | `.github/dependabot.yml` + `dependabot-automerge.yml` | weekly grouped updates (Monday) for cargo (`engine/`), composer (`tools/php/`) and GitHub Actions; merge check every 6 h | A Dependabot pull request is squash-merged only if every commit is Dependabot's, every update is `semver-patch` or `semver-minor`, every check run passed, the CI engine, licence and PHP-tool checks are present, the golden corpus passed when `engine/` or `tools/php/` changed, and GitHub reports it mergeable (`--match-head-commit`). Majors stay open for a person. A merged cargo or composer update triggers a full rescan the next night (the engine changed). |
+| Plugin release | `plugin-release.yml` | tag `plugin-v<version>` | Checks the tag matches the plugin header version, lints, tests and builds the zip (artifact), then deploys `plugin/leapcheck/` to WordPress.org SVN with `10up/action-wordpress-plugin-deploy` (pinned SHA). **Inactive until the secrets exist:** without `SVN_USERNAME` and `SVN_PASSWORD` the deploy job is skipped with a notice. |
+
+All third-party actions are pinned to full commit SHAs (comment = version); Dependabot keeps them current.
+
+## 2b. What still needs a person
+
+1. **An `ops-alert` issue arrives** (email): open the run link, use the failure table in section 3, fix the cause. The issue closes itself after the next green runs.
+2. **Golden corpus fails on an engine change**: decide whether the new verdict is a regression (fix the engine) or a verified improvement (update `golden.json` in the same commit, with the reason in `why`).
+3. **Major dependency updates** (Dependabot pull requests labelled as major groups): review and merge by hand.
+4. **Plugin release**: after WordPress.org approves the plugin, add the repository secrets `SVN_USERNAME` and `SVN_PASSWORD` (Settings → Secrets and variables → Actions; optionally as secrets of the `wordpress-org` environment with a required reviewer), then release with `git tag plugin-v<version> && git push origin plugin-v<version>`.
+5. **Host or limits change**: moving host (section 7), raising `MAX_SITE_FILES`, or the 60-day inactivity rule (GitHub disables schedules in a repository without activity for 60 days: re-enable them in the Actions tab; the weekly Dependabot merges normally keep the repository active).
+6. **Dropping an old PHP target** (never automatic): edit `BASE_TARGETS` in `scan.yml`; the targets recorded in `_meta.json` are kept until then, so also run a manual full scan after the change.
+7. **Wording in guides and the site** when a new PHP version appears: the dates are checked automatically, but sentences such as "the newest version" are not.
+
 ## 4. Secrets
 
-None. The workflows use only the built-in `GITHUB_TOKEN`: read-only everywhere, `contents: write` only in the `publish` job, which pushes the `site` branch. The host deploys that branch through its Git integration (Vercel: production branch `site`, framework preset "Other", no build or install command), so no host token is stored in GitHub.
+The workflows use the built-in `GITHUB_TOKEN` with the smallest permissions per workflow or job: `contents: read` by default; `contents: write` only in the nightly `publish` job (pushes the `site` branch) and in `dependabot-automerge.yml` (merges Dependabot pull requests); `actions: read` in the job that finds failed shards; `issues: write` (plus `actions: read`, `checks: read`) in `ops-alert.yml`. The only stored secrets will be `SVN_USERNAME` and `SVN_PASSWORD`, used solely by the deploy step of `plugin-release.yml` (passed to the pinned deploy action as environment variables, never echoed; the build job only learns whether they exist). The host deploys that branch through its Git integration (Vercel: production branch `site`, framework preset "Other", no build or install command), so no host token is stored in GitHub.
 
 If a secret is ever added: never print it, never pass it to steps that touch plugin code (plan and scan jobs), never add `pull_request_target` triggers to these workflows.
 
@@ -161,7 +200,7 @@ Every plugin and theme we scan is third-party code we have not reviewed. Rules:
 5. **Timeouts.** Each `scan-wp` call is wrapped in `timeout 20m` in CI; the engine should also time out the phpcs subprocess per plugin.
 6. **Isolated, unprivileged runners.** Scans run on throwaway GitHub-hosted runners with a read-only `GITHUB_TOKEN` and no secrets. Workflow scripts never interpolate `${{ }}` expressions; inputs reach the shell only as environment variables, and list paths, slugs and versions are validated before use. Extract into a temp folder and delete it after the run.
 7. **Output is data only.** Strings from plugin code (file names, messages, version strings) end up in JSON; the site and WordPress plugin must escape them when rendering. Before generating HTML, the publish job accepts only regular `.json` files under `v1/` (the previous site's `v1/` plus new shard output); anything else, including HTML and symlinks, stops the publish. HTML, the sitemap and host config are then written only by `leapcheck site`, which HTML-escapes plugin-derived text.
-8. **Supply chain.** Workflows use only official or widely trusted actions pinned to major versions (`actions/checkout@v4`, `actions/cache@v4`, `actions/upload-artifact@v4`, `actions/download-artifact@v4`, `shivammathur/setup-php@v2`, `dtolnay/rust-toolchain`). `cargo build --locked` and `composer.lock` pin dependencies. Composer runs with `--no-plugins`.
+8. **Supply chain.** Workflows use only official or widely trusted actions, each pinned to a full commit SHA (`actions/checkout`, `actions/cache`, `actions/upload-artifact`, `actions/download-artifact`, `shivammathur/setup-php`, `dtolnay/rust-toolchain`, `10up/action-wordpress-plugin-deploy`); release binaries (cargo-deny, actionlint) are checked against a pinned SHA-256. Checkouts do not persist credentials. `cargo build --locked` and `composer.lock` pin dependencies. Composer runs with `--no-plugins`.
 9. **We store results, not plugin code.** Plugin source is GPL and freely redistributable, but we keep only findings to stay small and clear.
 
 ## 6. Free-tier limits
@@ -198,7 +237,7 @@ The version lookup costs about one API request per 250 entries plus one per entr
 - **Hobby is for personal, non-commercial use only.** LeapCheck plans paid tiers, so this needs an owner decision: stay on Hobby only while the project is non-commercial, move to a Pro plan (paid), or use a free alternative (section 7). Because the output is plain static files on a git branch, switching hosts needs no workflow change.
 - Bandwidth: 100 GB/month on Hobby (UNVERIFIED, recheck).
 - Deployments: 100 per day; the nightly uses 1 (one push to `site`) (UNVERIFIED, recheck).
-- **Files per deployment: UNVERIFIED.** The official docs could not be opened from our environment on 2026-11-19 (vercel.com not reachable from the build sandbox). What search results show: a Vercel limits page states "the maximum number of files that can be uploaded when creating a CLI Deployment is 15,000 for source files"; an older copy listed 10,000 source files and 16,000 build output files; a Vercel changelog entry "CLI deployment limits removed" (dated June 2026 by a mirror) may have lifted CLI-specific limits, but it is not clear whether that covers file counts or Git deployments. Our deployment is a Git deployment with no build step, so every file on the `site` branch is a source file. **Measured on 2026-11-21:** Git deployments of this static site with 18,788 and 32,114 files both succeeded (temporary test branch). We now guard at **30,000** (`MAX_SITE_FILES` in `scan.yml`; the publish step warns above 80% and turns red above it, after pushing). At about 275 new files per night that leaves several months before per-package bundles (Next, item 2) are needed.
+- **Files per deployment: UNVERIFIED.** The official docs could not be opened from our environment on 2026-11-19 (vercel.com not reachable from the build sandbox). What search results show: a Vercel limits page states "the maximum number of files that can be uploaded when creating a CLI Deployment is 15,000 for source files"; an older copy listed 10,000 source files and 16,000 build output files; a Vercel changelog entry "CLI deployment limits removed" (dated June 2026 by a mirror) may have lifted CLI-specific limits, but it is not clear whether that covers file counts or Git deployments. Our deployment is a Git deployment with no build step, so every file on the `site` branch is a source file. **Measured on 2026-11-21:** Git deployments of this static site with 18,788 and 32,114 files both succeeded (temporary test branch). We now guard at **30,000** (`MAX_SITE_FILES` in `scan.yml`; the publish step warns above 80% and, above it, does not push). At about 275 new files per night that leaves several months before per-package bundles (Next, item 2) are needed.
 
 File count (measured on the `site` branch of run 44504861180: 3,065 files for 960 plugins / 1,100 versions = 972 HTML + 2,061 JSON + a few static files):
 
@@ -257,11 +296,15 @@ Needed before (or right after) the first 5,000 + 500 run, see the file-count tab
 ### 3. Engine: download from the API's `download_link`
 `scan-wp` builds `https://downloads.wordpress.org/{kind}/{slug}.{version}.zip`, which 404s for ~12% of popular plugins (section 2). Fix in `engine/src/main.rs`: read `download_link` in `wp_info()` and use it when the requested version equals the API's version (validate host `downloads.wordpress.org` and path `/{kind}/{slug}…zip`); keep the constructed URL for pinned older versions. Then remove the release-zip path from `scan.yml` (the scan-dir results also lack the display name and install count). An engine change triggers a full rescan (~23 runner-hours, one night).
 
+### 5. Site generator: read the PHP release data (engine change)
+The nightly publishes `v1/php-versions.json` (section 2) before `leapcheck site` runs, but the generator still has the PHP 8.2 deadline and the three displayed targets as constants (`DEADLINE`, `TARGETS` in `engine/src/site.rs`), and the guides state dates in prose. Until the generator reads `v1/php-versions.json` (deadline = `security_support_until` of the branch going out of support; displayed targets = `_meta.json` `targets`), the daily facts check in `site-health.yml` catches any date that disagrees with php.net / endoflife.date and raises the alert.
+
 ### 4. Observations to follow up
 - Scheduled runs start hours late: cron is 02:17 UTC, but the last runs started at 10:10–10:43 UTC (GitHub delays scheduled workflows under load; cause UNVERIFIED). Harmless for a nightly, but do not schedule anything that assumes the scan finished by a fixed time.
-- `actionlint` was not run on v3 of `scan.yml` (YAML parsed and every `run:` script passed `bash -n`); run it in CI.
+- `actionlint` now runs in CI (job "Workflows (actionlint)").
 
 ## 9. Change log
+- 2026-11-29: v5: self-healing nightly (per-package retries, failed shards rerun once, publish guards and lease push, nightly rebuild with nothing new, deploy check), `ops-alert` issue after two failures in a row, daily live-site health and PHP-facts check, golden-corpus accuracy gate (45 packages), PHP scan targets and dates from php.net / endoflife.date with a checked-in fallback, Dependabot with gated auto-merge of patch/minor updates, cargo-deny licence check and actionlint in CI, WordPress.org plugin release workflow (inactive until secrets are added), all actions pinned to commit SHAs.
 - 2026-11-02: v1: CI, nightly sharded scan, Vercel deploy, security notes.
 - 2026-11-04: aligned with the real CLI (`--db` on every subcommand, comma-separated `--target`); one shard simulated locally end to end (akismet 5.7.2 compatible, tablepress 1.9.2 breaks: 5 errors, 8 warnings).
 - 2026-11-16: v2: incremental nightly scans (skip versions already on the `site` branch; publish overlays the previous `v1/`), `force_full` input and automatic full rescan after engine changes (`v1/_meta.json`), optional theme list, per-shard time budget with deferral, publish survives failed shards, no host secrets (Git deploy of `site`), Cloudflare Pages fallback steps.

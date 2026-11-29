@@ -1,0 +1,89 @@
+# Release the WordPress plugin to the WordPress.org plugin directory (SVN) on a tag `plugin-v<version>`.
+# Prepared but inactive until the repository secrets SVN_USERNAME and SVN_PASSWORD exist (added after
+# the plugin is approved on WordPress.org); without them the deploy job is skipped cleanly.
+name: Plugin release
+
+on:
+  push:
+    tags:
+      - "plugin-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the plugin zip
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      svn: ${{ steps.secrets.outputs.svn }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          coverage: none
+      - name: Check the tag matches the plugin version
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^ \* Version:[[:space:]]*\([^[:space:]]*\).*/\1/p' plugin/leapcheck/leapcheck.php | head -n1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::bad plugin version '$version'"; exit 1; }
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "plugin-v$version" ]; then
+            echo "::error::tag $REF_NAME does not match the plugin version $version (expected plugin-v$version)"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Lint and test
+        run: |
+          find plugin -type f -name '*.php' -print0 | xargs -0 -n 1 php -l > /dev/null
+          php plugin/tests/test-functions.php
+      - name: Build zip
+        run: bash plugin/build-zip.sh "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-zip
+          path: ${{ runner.temp }}/dist/leapcheck-*.zip
+          retention-days: 30
+          if-no-files-found: error
+      - name: Are the WordPress.org credentials configured?
+        id: secrets
+        # Only whether they exist is passed on; their values never leave the deploy job.
+        env:
+          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+        run: |
+          if [ -n "$SVN_USERNAME" ] && [ -n "$SVN_PASSWORD" ]; then echo "svn=true" >> "$GITHUB_OUTPUT"
+          else echo "svn=false" >> "$GITHUB_OUTPUT"; echo "::notice::SVN_USERNAME / SVN_PASSWORD not set: WordPress.org deploy skipped (zip built only)"; fi
+
+  deploy:
+    name: Deploy to WordPress.org SVN
+    needs: build
+    if: needs.build.outputs.svn == 'true' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: wordpress-org
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Subversion
+        run: sudo apt-get update -q && sudo apt-get install -y -q subversion
+      - name: Deploy
+        uses: 10up/action-wordpress-plugin-deploy@54bd289b8525fd23a5c365ec369185f2966529c2 # 2.3.0
+        env:
+          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+          SLUG: leapcheck
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD_DIR: plugin/leapcheck

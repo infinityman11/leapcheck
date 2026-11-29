@@ -1,0 +1,81 @@
+# Accuracy gate: scan the hand-verified golden corpus (engine/tests/golden/golden.json) and fail on any
+# change of verdict. Runs on every change to the engine, its rules or the PHP analysis tools.
+name: Accuracy gate
+
+on:
+  push:
+    paths:
+      - "engine/**"
+      - "tools/php/**"
+      - ".github/workflows/accuracy.yml"
+  pull_request:
+    paths:
+      - "engine/**"
+      - "tools/php/**"
+      - ".github/workflows/accuracy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: accuracy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  golden:
+    name: Golden corpus (accuracy gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock') }}
+          restore-keys: cargo-release-${{ runner.os }}-
+      - name: Build release binary
+        working-directory: engine
+        run: cargo build --release --locked
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          tools: composer:v2
+          coverage: none
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-${{ hashFiles('tools/php/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+      - name: Install PHP tools
+        working-directory: tools/php
+        run: |
+          composer install --no-plugins --no-interaction --no-progress --prefer-dist
+          vendor/bin/phpcs --config-set installed_paths ../../phpcompatibility/php-compatibility,../../phpcsstandards/phpcsutils
+          vendor/bin/phpcs -i | grep -q PHPCompatibility
+      - name: Scan the golden corpus and compare verdicts
+        env:
+          JOBS: "4"
+        run: bash engine/tests/golden/check.sh engine/tests/golden/golden.json "$RUNNER_TEMP/golden"
+      - name: Upload golden results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: golden-results
+          path: |
+            ${{ runner.temp }}/golden/results.tsv
+            ${{ runner.temp }}/golden/logs/
+          retention-days: 14
+          if-no-files-found: ignore

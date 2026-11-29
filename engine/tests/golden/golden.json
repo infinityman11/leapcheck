@@ -1,0 +1,362 @@
+[
+ {
+  "slug": "w3-total-cache",
+  "kind": "plugin",
+  "version": "2.11.0",
+  "target": "php:8.4",
+  "expected": "breaks",
+  "why": "implode() with reversed arguments in the bundled Google client, reached by the Google Drive CDN engine"
+ },
+ {
+  "slug": "wp-reset",
+  "kind": "plugin",
+  "version": "2.08",
+  "target": "php:8.4",
+  "expected": "breaks",
+  "why": "string offset with curly braces ($a{$i}) in libs/diff, loaded when snapshot schemas are compared"
+ },
+ {
+  "slug": "backup-backup",
+  "kind": "plugin",
+  "version": "2.1.9",
+  "target": "php:8.4",
+  "expected": "breaks",
+  "why": "preg_replace() with the /e modifier in the restore path"
+ },
+ {
+  "slug": "maxbuttons",
+  "kind": "plugin",
+  "version": "9.8.6",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "exit(true) under strict_types is after an unconditional exit; real warnings remain"
+ },
+ {
+  "slug": "all-in-one-favicon",
+  "kind": "plugin",
+  "version": "4.8",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "create_function() only behind a URL check the settings page never produces"
+ },
+ {
+  "slug": "backuply",
+  "kind": "plugin",
+  "version": "1.6.0",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "each() in an unused FTP class; real deprecation warnings remain"
+ },
+ {
+  "slug": "redis-cache",
+  "kind": "plugin",
+  "version": "3.0.1",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "2-argument stream_context_set_option() is the fallback of a function_exists() check"
+ },
+ {
+  "slug": "yith-woocommerce-wishlist",
+  "kind": "plugin",
+  "version": "4.21.0",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "only PHP 7.0 behaviour notes (ArgumentFunctionsReportCurrentValue)"
+ },
+ {
+  "slug": "matomo",
+  "kind": "plugin",
+  "version": "5.13.1",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "errors in bundled code that never runs; real utf8_encode / E_STRICT warnings remain"
+ },
+ {
+  "slug": "tutor",
+  "kind": "plugin",
+  "version": "4.2.1",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "class extending an Exception and implementing Throwable is valid; one real implicit-nullable warning"
+ },
+ {
+  "slug": "wp-health",
+  "kind": "plugin",
+  "version": "2.28.1",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "implode() with a class-constant separator is in the correct order"
+ },
+ {
+  "slug": "bookly-responsive-appointment-booking-tool",
+  "kind": "plugin",
+  "version": "28.8",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "static:: in templates included from class methods"
+ },
+ {
+  "slug": "wp-db-backup",
+  "kind": "plugin",
+  "version": "2.5.3",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "each() in a branch no caller reaches"
+ },
+ {
+  "slug": "wp-edit",
+  "kind": "plugin",
+  "version": "4.0.4",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "create_function() in the else branch of strnatcmp(phpversion(), '7.0.0') >= 0"
+ },
+ {
+  "slug": "wp-phpmyadmin-extension",
+  "kind": "plugin",
+  "version": "5.2.3.03",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "recode/dbase calls only behind extension checks"
+ },
+ {
+  "slug": "wptouch",
+  "kind": "plugin",
+  "version": "4.3.62",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "each() only in functions without callers"
+ },
+ {
+  "slug": "contact-form-plugin",
+  "kind": "plugin",
+  "version": "4.4.1",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "each() in an is_array() branch the only caller never takes"
+ },
+ {
+  "slug": "hostinger",
+  "kind": "plugin",
+  "version": "3.0.83",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "Action Scheduler E_USER_ERROR and CLI str_getcsv() deprecations"
+ },
+ {
+  "slug": "woocommerce",
+  "kind": "plugin",
+  "version": "11.3.0",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "fgetcsv() / utf8_encode() deprecations"
+ },
+ {
+  "slug": "woocommerce-gateway-stripe",
+  "kind": "plugin",
+  "version": "11.2.0",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "real PHP 8.4 deprecation warning"
+ },
+ {
+  "slug": "contact-form-cfdb7",
+  "kind": "plugin",
+  "version": "1.4.2",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "fputcsv() without $escape"
+ },
+ {
+  "slug": "kadence-blocks",
+  "kind": "plugin",
+  "version": "3.9.1.1",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "real PHP 8.4 deprecation warnings"
+ },
+ {
+  "slug": "polldaddy",
+  "kind": "plugin",
+  "version": "3.1.8",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "xml_set_object() deprecated in PHP 8.4"
+ },
+ {
+  "slug": "search-regex",
+  "kind": "plugin",
+  "version": "3.5.1",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "real PHP 8.4 deprecation warning"
+ },
+ {
+  "slug": "ameliabooking",
+  "kind": "plugin",
+  "version": "2.4.15",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "errors only in bundled library code; real warnings remain"
+ },
+ {
+  "slug": "wordpress-importer",
+  "kind": "plugin",
+  "version": "0.9.7",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "libxml_disable_entity_loader() only reached on PHP < 8.0"
+ },
+ {
+  "slug": "wp-reviews-plugin-for-google",
+  "kind": "plugin",
+  "version": "15.0",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "ini_get() of a deprecated directive emits nothing"
+ },
+ {
+  "slug": "astra-sites",
+  "kind": "plugin",
+  "version": "4.7.12",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "version guard held in a variable"
+ },
+ {
+  "slug": "premium-addons-for-elementor",
+  "kind": "plugin",
+  "version": "4.11.121",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "class named Resource is valid (soft-reserved only)"
+ },
+ {
+  "slug": "pojo-accessibility",
+  "kind": "plugin",
+  "version": "4.1.4",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "version guard held in a variable"
+ },
+ {
+  "slug": "pagelayer",
+  "kind": "plugin",
+  "version": "2.2.3",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "double-underscore function names are only discouraged"
+ },
+ {
+  "slug": "wp-security-audit-log",
+  "kind": "plugin",
+  "version": "5.7.0",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "strip_tags() with an array is an existing bug, not a deprecation"
+ },
+ {
+  "slug": "woocommerce-pdf-invoices-packing-slips",
+  "kind": "plugin",
+  "version": "6.0.0",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "LIBXML_VERSION guard held in a variable"
+ },
+ {
+  "slug": "formidable",
+  "kind": "plugin",
+  "version": "7.1.1",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "class named Resource is valid (soft-reserved only)"
+ },
+ {
+  "slug": "admin-menu-editor",
+  "kind": "plugin",
+  "version": "1.15.3",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "class Enum extends ... is valid on PHP 8.1+"
+ },
+ {
+  "slug": "hide-my-wp",
+  "kind": "plugin",
+  "version": "7.0.20",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "ini_get() of a deprecated directive emits nothing"
+ },
+ {
+  "slug": "mcp-adapter",
+  "kind": "plugin",
+  "version": "0.7.2",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "class named Resource is valid (soft-reserved only)"
+ },
+ {
+  "slug": "hummingbird-performance",
+  "kind": "plugin",
+  "version": "4.0.3",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "parameter typed with phpseclib's own Integer class"
+ },
+ {
+  "slug": "anti-spam",
+  "kind": "plugin",
+  "version": "7.5.6",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "ini_get() of a deprecated directive emits nothing"
+ },
+ {
+  "slug": "what-the-file",
+  "kind": "plugin",
+  "version": "1.6.1",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "double-underscore function names are only discouraged"
+ },
+ {
+  "slug": "wordpress-seo",
+  "kind": "plugin",
+  "version": "28.9",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "trigger_error(E_USER_ERROR) in guzzle psr7 sits after an early throw on PHP >= 7.4"
+ },
+ {
+  "slug": "wp-smushit",
+  "kind": "plugin",
+  "version": "4.3.7",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "trigger_error(E_USER_ERROR) in guzzle psr7 sits after an early throw on PHP >= 7.4"
+ },
+ {
+  "slug": "duplicator",
+  "kind": "plugin",
+  "version": "5.2.0",
+  "target": "php:8.4",
+  "expected": "compatible",
+  "why": "guzzle psr7 early throw; phpseclib Integer class"
+ },
+ {
+  "slug": "google-analytics-for-wordpress",
+  "kind": "plugin",
+  "version": "11.3.0",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "fputcsv() without $escape hidden behind a bare phpcs:ignore"
+ },
+ {
+  "slug": "wp-all-export",
+  "kind": "plugin",
+  "version": "1.6.0",
+  "target": "php:8.4",
+  "expected": "issues",
+  "why": "trigger_error(E_USER_ERROR) in a file with phpcs:ignoreFile"
+ }
+]

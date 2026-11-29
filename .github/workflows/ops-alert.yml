@@ -1,0 +1,43 @@
+# Alerting without any extra service: when "Nightly scan" (scan, publish, deploy check) or "Site health"
+# fails twice in a row, open or update ONE issue labelled `ops-alert` (GitHub emails the repository owner).
+# The issue is closed automatically once the latest run of every monitored workflow succeeds.
+# Reads run metadata only; never checks out or runs code from the triggering run.
+name: Ops alert
+
+on:
+  workflow_run:
+    workflows: ["Nightly scan", "Site health"]
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  issues: write
+
+concurrency:
+  group: ops-alert
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    name: Open, update or close the alert issue
+    if: github.event.workflow_run.head_branch == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Update the alert issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          MONITORED: "scan.yml site-health.yml"
+        run: bash .github/scripts/ops_alert.sh

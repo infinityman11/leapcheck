@@ -1,0 +1,243 @@
+# One pass of scan shards for the nightly scan (called by scan.yml, twice at most: the first pass and a
+# retry of the shards that failed). Not triggered on its own.
+#
+# Security model: see scan.yml and docs/ops/runbook.md section 5. Plugin code is untrusted: downloaded and
+# parsed, never executed. These jobs get a read-only GITHUB_TOKEN and no secrets. No `${{ }}` expressions
+# inside run scripts: values reach the shell as environment variables only.
+name: Scan shards
+
+on:
+  workflow_call:
+    inputs:
+      shards:
+        description: "JSON array of shard indexes to run, e.g. [0,1,2]"
+        type: string
+        required: true
+      total:
+        description: "Total number of shards in the plan (for the slug split)"
+        type: string
+        required: true
+      targets:
+        description: "Comma-separated PHP targets, e.g. 8.3,8.4,8.5"
+        type: string
+        required: true
+      label:
+        description: "Job name prefix (Scan shard / Retry shard)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: ${{ inputs.label }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    env:
+      SHARD: ${{ matrix.shard }}
+      TOTAL: ${{ inputs.total }}
+      TARGETS: ${{ inputs.targets }}
+      # Each shard writes its own SQLite file; every leapcheck subcommand takes --db.
+      DB: data/shard-${{ matrix.shard }}.sqlite
+      # Stop starting new scans after this many minutes so export and upload always run before the
+      # 330-minute job limit (one scan can take up to 20 min). Unstarted entries are picked up next night.
+      SCAN_BUDGET_MIN: "290"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leapcheck-bin
+          path: engine/target/release
+      - run: chmod +x engine/target/release/leapcheck
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scan-plan
+          path: ${{ runner.temp }}/plan
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          tools: composer:v2
+          coverage: none
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-${{ hashFiles('tools/php/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Install PHP tools
+        run: |
+          cd tools/php
+          composer install --no-plugins --no-interaction --no-progress --prefer-dist
+          vendor/bin/phpcs --config-set installed_paths ../../phpcompatibility/php-compatibility,../../phpcsstandards/phpcsutils
+          vendor/bin/phpcs -i | grep -q PHPCompatibility
+
+      - name: Select this shard's entries
+        # Shard by unique slug (not by entry) so every version of one package lands in the same shard;
+        # that keeps each /v1/{ecosystem}/{name}/ directory (incl. index.json) owned by exactly one shard.
+        run: |
+          [[ "$TARGETS" =~ ^[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+){0,5}$ ]] || { echo "::error::bad targets: $TARGETS"; exit 1; }
+          jq -c --argjson shard "$SHARD" --argjson total "$TOTAL" '
+            (map(.slug) | unique) as $slugs
+            | [ $slugs | to_entries[] | select(.key % $total == $shard) | .value ] as $mine
+            | map(select(.slug | IN($mine[])))
+            | .[]' "$RUNNER_TEMP/plan/todo.json" > "$RUNNER_TEMP/entries.jsonl"
+          echo "Shard $SHARD/$TOTAL: $(wc -l < "$RUNNER_TEMP/entries.jsonl") entries, targets $TARGETS"
+
+      - name: Scan
+        env:
+          # Safe unzip for release_zip entries (see below), same rules as the engine's own unpack: no absolute
+          # paths, no "..", nothing outside the target folder, symlinks skipped, at most 50,000 entries and
+          # 400 MB unpacked. zipfile never writes more than an entry's declared size and checks its CRC.
+          # Run with python3 -I from the workspace, never from inside the extracted folder.
+          EXTRACT_PY: |
+            import os, shutil, stat, sys, zipfile
+            src, dest = sys.argv[1], os.path.realpath(sys.argv[2])
+            with zipfile.ZipFile(src) as z:
+                infos = z.infolist()
+                if len(infos) > 50000: sys.exit("too many zip entries")
+                total = 0
+                for i in infos:
+                    name = i.filename.replace("\\", "/")
+                    if stat.S_ISLNK(i.external_attr >> 16): continue
+                    if name.startswith("/") or ".." in name.split("/") or ":" in name: sys.exit("unsafe path in zip: %r" % name)
+                    out = os.path.realpath(os.path.join(dest, name))
+                    if not out.startswith(dest + os.sep): sys.exit("unsafe path in zip: %r" % name)
+                    if i.is_dir(): os.makedirs(out, exist_ok=True); continue
+                    total += i.file_size
+                    if total > 400 * 1024 * 1024: sys.exit("unpacked size over limit")
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    with z.open(i) as r, open(out, "wb") as w: shutil.copyfileobj(r, w)
+        run: |
+          mkdir -p data logs
+          log="logs/shard-$SHARD.jsonl"
+          ok=0; failed=0; deferred=0; release_zip=0; retried=0
+          # release_zip entries: WordPress.org publishes this release only under its official download_link
+          # (e.g. {slug}.zip when the stable tag is trunk). Download that link (HTTPS, downloads.wordpress.org
+          # only, 80 MB cap like the engine), unpack it safely, and scan the folder with scan-dir under the
+          # same ecosystem, name and version.
+          scan_release_zip() {
+            local w="$RUNNER_TEMP/pkg" root
+            rm -rf "$w"; mkdir -p "$w/x"
+            curl -fsS --proto '=https' --max-redirs 0 --max-filesize 83886080 -m 300 \
+                 -o "$w/p.zip" "$zip" || { echo "{\"level\":\"error\",\"msg\":\"download failed: $zip\"}" >&2; return 1; }
+            python3 -I -c "$EXTRACT_PY" "$w/p.zip" "$w/x" || return 1
+            root="$w/x"; [ -d "$w/x/$slug" ] && root="$w/x/$slug" # zips hold one top-level folder named after the slug
+            timeout 20m engine/target/release/leapcheck scan-dir --db "$DB" --path "$root" --name "$slug" \
+              --version "$version" --ecosystem "wordpress-$kind" --target "$TARGETS"
+            local rc=$?; rm -rf "$w"; return $rc
+          }
+          scan_once() {
+            if [ -n "$zip" ]; then scan_release_zip; else
+              timeout 20m engine/target/release/leapcheck scan-wp "${args[@]}"
+            fi
+          }
+          # Up to 3 attempts per entry (2 retries, backoff 30 s then 90 s) for transient download or scan
+          # errors. Not retried: a timeout (would take another 20 min) or a 404 / unpublished version.
+          # After the last attempt the entry is recorded as failed (a failed run in the DB) and the shard
+          # goes on; only a mostly-failed shard turns red (last step).
+          deadline=$((SECONDS + SCAN_BUDGET_MIN * 60))
+          while IFS= read -r entry; do
+            if [ "$SECONDS" -ge "$deadline" ]; then deferred=$((deferred + 1)); continue; fi
+            slug=$(jq -r '.slug' <<<"$entry")
+            version=$(jq -r '.version // empty' <<<"$entry")
+            kind=$(jq -r '.kind // "plugin"' <<<"$entry")
+            zip=$(jq -r '.zip // empty' <<<"$entry")
+            # Only accept WordPress.org-style slugs; the list is data, never shell.
+            if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,199}$ ]] || ! [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]{1,50}$ ]] || ! [[ "$kind" =~ ^(plugin|theme)$ ]]; then
+              echo "::warning::skipping invalid entry: $entry"; failed=$((failed+1)); continue
+            fi
+            if [ -n "$zip" ] && { [ -z "$version" ] || ! [[ "$zip" =~ ^https://downloads\.wordpress\.org/${kind}/${slug}(\.[A-Za-z0-9._-]{1,60})?\.zip$ ]]; }; then
+              echo "::warning::skipping entry with an unexpected download link: $entry"; failed=$((failed+1)); continue
+            fi
+            args=(--db "$DB" --slug "$slug" --kind "$kind" --target "$TARGETS")
+            [ -n "$version" ] && args+=(--version "$version")
+            [ -n "$zip" ] && release_zip=$((release_zip+1))
+            done_ok=false
+            for attempt in 1 2 3; do
+              : > "$RUNNER_TEMP/attempt.err"
+              rc=0; scan_once 2> "$RUNNER_TEMP/attempt.err" || rc=$?
+              cat "$RUNNER_TEMP/attempt.err" >> "$log"
+              if [ "$rc" -eq 0 ]; then done_ok=true; break; fi
+              [ "$rc" -eq 124 ] && break
+              grep -qE 'status code 404|is not published on WordPress\.org|WordPress\.org: ' "$RUNNER_TEMP/attempt.err" && break
+              if [ "$attempt" -lt 3 ]; then
+                retried=$((retried+1)); sleep $(( attempt == 1 ? 30 : 90 ))
+              fi
+            done
+            if [ "$done_ok" = true ]; then ok=$((ok+1)); else
+              failed=$((failed+1)); echo "::warning::scan failed after retries: $kind $slug ${version:-latest} (see $log)"
+            fi
+            sleep 1 # be polite to downloads.wordpress.org
+          done < "$RUNNER_TEMP/entries.jsonl"
+          [ "$deferred" -eq 0 ] || echo "::warning::time budget reached: $deferred entries deferred to the next run"
+          echo "ok=$ok failed=$failed deferred=$deferred release_zip=$release_zip retried_attempts=$retried"
+          mkdir -p stats
+          jq -n --argjson shard "$SHARD" --argjson ok "$ok" --argjson failed "$failed" --argjson deferred "$deferred" \
+                --argjson release_zip "$release_zip" --argjson retried "$retried" \
+            '{shard: $shard, ok: $ok, failed: $failed, deferred: $deferred, release_zip: $release_zip, retried_attempts: $retried}' > "stats/shard-$SHARD.json"
+          echo "SCAN_OK=$ok" >> "$GITHUB_ENV"
+          echo "SCAN_FAILED=$failed" >> "$GITHUB_ENV"
+
+      - name: Export static JSON
+        if: always()
+        # export prints {"exported_files":N,"out":...} on stdout and writes nothing when N is 0.
+        run: |
+          mkdir -p logs
+          [ -f "$DB" ] || { echo "no database: nothing scanned"; exit 0; }
+          engine/target/release/leapcheck export --db "$DB" --out public 2>>"logs/shard-$SHARD.jsonl"
+          engine/target/release/leapcheck health --db "$DB" --hours 24 > "logs/health-shard-$SHARD.json" 2>>"logs/shard-$SHARD.jsonl" || true
+          engine/target/release/leapcheck runs --db "$DB" --failed --limit 500 > "logs/failed-runs-shard-$SHARD.txt" 2>>"logs/shard-$SHARD.jsonl" || true
+
+      # A retried shard replaces the artifacts of its first attempt (overwrite).
+      - name: Upload exported JSON
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-shard-${{ matrix.shard }}
+          path: public/
+          retention-days: 3
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: Upload shard stats
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stats-shard-${{ matrix.shard }}
+          path: stats/
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+      - name: Upload traces (SQLite + logs)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: traces-shard-${{ matrix.shard }}
+          path: |
+            ${{ env.DB }}
+            logs/
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+      - name: Fail shard if most scans failed
+        # Isolated package failures are expected and recorded as failed runs; a mostly-failed shard means
+        # something systemic (network, engine bug). The job turns red, scan.yml retries it once, and publish
+        # keeps this shard's successful results and the previous results of everything else.
+        run: |
+          total=$((SCAN_OK + SCAN_FAILED))
+          if [ "$total" -gt 0 ] && [ $((SCAN_FAILED * 2)) -gt "$total" ]; then
+            echo "::error::$SCAN_FAILED of $total scans failed in shard $SHARD"; exit 1
+          fi

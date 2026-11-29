@@ -1,5 +1,6 @@
-# CI: build + test the Rust engine, install the PHP analysis tools, lint the WordPress plugin.
-# Runs on every push and pull request. No secrets are used here (safe for fork PRs).
+# CI: build + test the Rust engine, licence policy (cargo-deny), install the PHP analysis tools, lint the
+# WordPress plugin and the workflows. Runs on every push and pull request. No secrets are used here (safe
+# for fork PRs). The golden-corpus accuracy gate is in accuracy.yml (engine and PHP tool changes only).
 name: CI
 
 on:
@@ -28,12 +29,16 @@ jobs:
       run:
         working-directory: engine
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
 
       - name: Cache cargo registry and build output
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -55,21 +60,75 @@ jobs:
           jq -e 'type == "array" and length > 0 and all(.[]; has("slug") and has("version") and has("kind") and has("why"))' \
             engine/tests/corpus.json > /dev/null
 
+  licences:
+    name: Licences (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Pinned release binary, verified against this checksum (from the release's .sha256 file).
+      CARGO_DENY_VERSION: "0.22.2"
+      CARGO_DENY_SHA256: "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
+      - name: Install cargo-deny (release binary)
+        run: |
+          d="$RUNNER_TEMP/cargo-deny"; mkdir -p "$d"
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --proto '=https' --retry 3 -o "$d/cd.tgz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $d/cd.tgz" | sha256sum -c -
+          tar -xzf "$d/cd.tgz" -C "$d" "${name}/cargo-deny"
+          install -m 0755 "$d/${name}/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo-deny --version
+      - name: Check licences of every engine dependency
+        run: cargo-deny --manifest-path engine/Cargo.toml check --config deny.toml licenses
+
+  workflows:
+    name: Workflows (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install actionlint (release binary)
+        run: |
+          d="$RUNNER_TEMP/actionlint"; mkdir -p "$d"
+          curl -fsSL --proto '=https' --retry 3 -o "$d/al.tgz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $d/al.tgz" | sha256sum -c -
+          tar -xzf "$d/al.tgz" -C "$d" actionlint
+      - name: Lint workflows and helper scripts
+        run: |
+          "$RUNNER_TEMP/actionlint/actionlint" -color
+          for f in .github/scripts/*.sh engine/tests/golden/check.sh; do bash -n "$f"; done
+          python3 -I -m py_compile .github/scripts/*.py
+
   php-tools:
     name: PHP tools (PHPCompatibility via PHP_CodeSniffer)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: "8.3"
           tools: composer:v2
           coverage: none
 
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer/files
           key: composer-${{ runner.os }}-${{ hashFiles('tools/php/composer.lock') }}
@@ -108,9 +167,11 @@ jobs:
         # Lowest PHP we intend to support for the plugin, plus the newest targets.
         php: ["7.4", "8.3", "8.4"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: ${{ matrix.php }}
           coverage: none

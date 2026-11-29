@@ -1,13 +1,20 @@
 # Nightly batch scan of WordPress.org plugins and themes, sharded across a job matrix, published as a
 # static site on the `site` branch (the host deploys that branch).
 #
-# Flow:  plan (previous site + WordPress.org latest versions -> only what is new; shard matrix)
-#        -> build (leapcheck binary, once) -> scan (N shards in parallel)
-#        -> publish (previous site's v1/ + new shard JSON, validate, generate HTML, push to `site`)
+# Flow:  plan (previous site + WordPress.org latest versions -> only what is new; PHP release data -> scan
+#             targets; shard matrix)
+#        -> build (leapcheck binary, once) -> scan (N shards in parallel, scan-shard.yml)
+#        -> retry (the shards that failed, once) -> publish (previous site's v1/ + new shard JSON, validate,
+#           generate HTML, guards, push to `site`) -> deploy check (the host serves this build)
+#
+# Self-healing: each package download/scan is retried twice with backoff inside its shard, failed shards
+# are rerun once, and publish never pushes when a guard trips (the `site` branch then stays untouched).
+# Repeated failures open an `ops-alert` issue (ops-alert.yml).
 #
 # Incremental: an entry is scanned only if v1/wordpress-{kind}/{slug}/{version}.json is not already in the
-# `site` branch. Everything is rescanned when `force_full` is set, when there is no previous site, or when
-# engine/ or tools/php/composer.lock changed since the engine commit recorded in v1/_meta.json.
+# `site` branch. Everything is rescanned when `force_full` is set, when there is no previous site, when the
+# scan targets changed (a new PHP release), or when engine/ or tools/php/composer.lock changed since the
+# engine commit recorded in v1/_meta.json.
 #
 # Security model (see docs/ops/runbook.md):
 #  - Plugin code is untrusted. It is downloaded and parsed, never executed. No job gets any secret; scan
@@ -57,7 +64,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   SLUG_LISTS: ${{ inputs.list || 'lists/top-plugins.json lists/top-themes.json' }}
-  TARGETS: "8.3,8.4,8.5" # scan-wp --target takes a comma-separated list: one download, three targets
+  # Base PHP targets. Newer branches are added automatically from the PHP release data once their X.Y.0
+  # exists (lists/php-versions.json is the checked-in fallback); targets are never removed automatically.
+  BASE_TARGETS: "8.3,8.4,8.5"
+  SITE_URL: ${{ vars.SITE_URL || 'https://leapcheck.vercel.app' }}
   # Paths whose change since the recorded engine commit forces a full rescan (git pathspecs).
   ENGINE_PATHS: "engine/ tools/php/composer.lock :(exclude)engine/tests :(exclude,glob)engine/**/*.md"
 
@@ -71,10 +81,12 @@ jobs:
       total: ${{ steps.plan.outputs.total }}
       todo: ${{ steps.plan.outputs.todo }}
       mode: ${{ steps.mode.outputs.mode }}
+      targets: ${{ steps.targets.outputs.targets }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # full history, to diff engine/ against the commit recorded by the last site build
+          persist-credentials: false
 
       - name: Read the previous site build
         id: prev
@@ -93,21 +105,41 @@ jobs:
           git ls-tree -r --name-only FETCH_HEAD -- v1/ > "$P/prev-files.txt"
           git show FETCH_HEAD:v1/_meta.json > "$P/prev-meta.json" 2>/dev/null || echo '{}' > "$P/prev-meta.json"
           jq -e 'type == "object"' "$P/prev-meta.json" > /dev/null || echo '{}' > "$P/prev-meta.json"
+          git show FETCH_HEAD:v1/php-versions.json > "$P/prev-php-versions.json" 2>/dev/null || rm -f "$P/prev-php-versions.json"
           echo "exists=true" >> "$GITHUB_OUTPUT"
           echo "Previous site $(git rev-parse --short FETCH_HEAD): $(wc -l < "$P/prev-files.txt") files under v1/"
+
+      - name: PHP release data and scan targets
+        id: targets
+        # Live data from php.net and endoflife.date; fallback: the previous site's copy, then the checked-in
+        # lists/php-versions.json. Targets = base + previous targets + newer branches with an X.Y.0 release.
+        run: |
+          python3 -I .github/scripts/php_versions.py fetch --fallback lists/php-versions.json \
+            --previous "$P/prev-php-versions.json" --out "$P/php-versions.json"
+          prev_targets=$(jq -r 'if (.targets | type) == "array" then .targets | join(",") else "" end' "$P/prev-meta.json")
+          targets=$(python3 -I .github/scripts/php_versions.py targets --data "$P/php-versions.json" \
+            --base "$BASE_TARGETS" --prev "$prev_targets")
+          [[ "$targets" =~ ^[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+){0,5}$ ]] || { echo "::error::bad targets: $targets"; exit 1; }
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "Scan targets: $targets (previous: ${prev_targets:-not recorded, i.e. $BASE_TARGETS})"
 
       - name: Decide full or incremental
         id: mode
         env:
           FORCE_FULL: ${{ inputs.force_full && 'true' || 'false' }}
           SITE_EXISTS: ${{ steps.prev.outputs.exists }}
+          TARGETS: ${{ steps.targets.outputs.targets }}
         run: |
           prev_sha=$(jq -r '.engine_sha // empty' "$P/prev-meta.json")
+          # Sites built before targets were recorded used the base targets.
+          prev_targets=$(jq -r --arg base "$BASE_TARGETS" 'if (.targets | type) == "array" then .targets | join(",") else $base end' "$P/prev-meta.json")
           read -r -a paths <<<"$ENGINE_PATHS"
           if [ "$FORCE_FULL" = "true" ]; then
             mode=full; reason="force_full requested"
           elif [ "$SITE_EXISTS" != "true" ]; then
             mode=full; reason="no previous site"
+          elif [ "$prev_targets" != "$TARGETS" ]; then
+            mode=full; reason="scan targets changed from $prev_targets to $TARGETS"
           elif ! [[ "$prev_sha" =~ ^[0-9a-f]{40}$ ]]; then
             mode=full; reason="previous site has no engine_sha in v1/_meta.json"
           elif ! git cat-file -e "${prev_sha}^{commit}" 2>/dev/null; then
@@ -265,23 +297,29 @@ jobs:
           jq . "$P/summary.json"
           echo "::notice::$todo of $(wc -l < "$P/valid.jsonl") entries to scan in $n shard(s) ($MODE)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: scan-plan
           path: ${{ runner.temp }}/plan/
           retention-days: 14
           if-no-files-found: error
 
+
   build:
     name: Build leapcheck
     needs: plan
-    if: needs.plan.outputs.todo != '0'
+    # Always built: publish regenerates the site every night (fresh _meta.json and PHP data), even when
+    # there is nothing new to scan.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -293,7 +331,7 @@ jobs:
       - name: Build release binary
         working-directory: engine
         run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: leapcheck-bin
           path: engine/target/release/leapcheck
@@ -301,230 +339,101 @@ jobs:
           if-no-files-found: error
 
   scan:
-    name: Scan shard ${{ matrix.shard }}
+    name: Scan
     needs: [plan, build]
+    if: needs.plan.outputs.todo != '0'
+    uses: ./.github/workflows/scan-shard.yml
+    with:
+      shards: ${{ needs.plan.outputs.shards }}
+      total: ${{ needs.plan.outputs.total }}
+      targets: ${{ needs.plan.outputs.targets }}
+      label: Scan shard
+
+  retry-plan:
+    name: Find failed shards
+    needs: [plan, scan]
+    if: always() && needs.scan.result == 'failure'
     runs-on: ubuntu-latest
-    timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
-    env:
-      SHARD: ${{ matrix.shard }}
-      TOTAL: ${{ needs.plan.outputs.total }}
-      # Each shard writes its own SQLite file; every leapcheck subcommand takes --db.
-      DB: data/shard-${{ matrix.shard }}.sqlite
-      # Stop starting new scans after this many minutes so export and upload always run before the
-      # 330-minute job limit (one scan can take up to 20 min). Unstarted entries are picked up next night.
-      SCAN_BUDGET_MIN: "290"
+    timeout-minutes: 10
+    permissions:
+      actions: read # list this run's jobs
+    outputs:
+      shards: ${{ steps.find.outputs.shards }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: leapcheck-bin
-          path: engine/target/release
-      - run: chmod +x engine/target/release/leapcheck
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: scan-plan
-          path: ${{ runner.temp }}/plan
-
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: "8.3"
-          tools: composer:v2
-          coverage: none
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/composer/files
-          key: composer-${{ runner.os }}-${{ hashFiles('tools/php/composer.lock') }}
-          restore-keys: composer-${{ runner.os }}-
-
-      - name: Install PHP tools
-        run: |
-          cd tools/php
-          composer install --no-plugins --no-interaction --no-progress --prefer-dist
-          vendor/bin/phpcs --config-set installed_paths ../../phpcompatibility/php-compatibility,../../phpcsstandards/phpcsutils
-          vendor/bin/phpcs -i | grep -q PHPCompatibility
-
-      - name: Select this shard's entries
-        # Shard by unique slug (not by entry) so every version of one package lands in the same shard;
-        # that keeps each /v1/{ecosystem}/{name}/ directory (incl. index.json) owned by exactly one shard.
-        run: |
-          jq -c --argjson shard "$SHARD" --argjson total "$TOTAL" '
-            (map(.slug) | unique) as $slugs
-            | [ $slugs | to_entries[] | select(.key % $total == $shard) | .value ] as $mine
-            | map(select(.slug | IN($mine[])))
-            | .[]' "$RUNNER_TEMP/plan/todo.json" > "$RUNNER_TEMP/entries.jsonl"
-          echo "Shard $SHARD/$TOTAL: $(wc -l < "$RUNNER_TEMP/entries.jsonl") entries"
-
-      - name: Scan
+      - name: List the shard jobs that failed
+        id: find
         env:
-          # Safe unzip for release_zip entries (see below), same rules as the engine's own unpack: no absolute
-          # paths, no "..", nothing outside the target folder, symlinks skipped, at most 50,000 entries and
-          # 400 MB unpacked. zipfile never writes more than an entry's declared size and checks its CRC.
-          # Run with python3 -I from the workspace, never from inside the extracted folder.
-          EXTRACT_PY: |
-            import os, shutil, stat, sys, zipfile
-            src, dest = sys.argv[1], os.path.realpath(sys.argv[2])
-            with zipfile.ZipFile(src) as z:
-                infos = z.infolist()
-                if len(infos) > 50000: sys.exit("too many zip entries")
-                total = 0
-                for i in infos:
-                    name = i.filename.replace("\\", "/")
-                    if stat.S_ISLNK(i.external_attr >> 16): continue
-                    if name.startswith("/") or ".." in name.split("/") or ":" in name: sys.exit("unsafe path in zip: %r" % name)
-                    out = os.path.realpath(os.path.join(dest, name))
-                    if not out.startswith(dest + os.sep): sys.exit("unsafe path in zip: %r" % name)
-                    if i.is_dir(): os.makedirs(out, exist_ok=True); continue
-                    total += i.file_size
-                    if total > 400 * 1024 * 1024: sys.exit("unpacked size over limit")
-                    os.makedirs(os.path.dirname(out), exist_ok=True)
-                    with z.open(i) as r, open(out, "wb") as w: shutil.copyfileobj(r, w)
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p data logs
-          ok=0; failed=0; deferred=0; release_zip=0
-          # release_zip entries: WordPress.org publishes this release only under its official download_link
-          # (e.g. {slug}.zip when the stable tag is trunk), so scan-wp's {slug}.{version}.zip would 404.
-          # Download that link (HTTPS, downloads.wordpress.org only, 80 MB cap like the engine), unpack it
-          # safely, and scan the folder with scan-dir under the same ecosystem, name and version.
-          scan_release_zip() {
-            local w="$RUNNER_TEMP/pkg" root
-            rm -rf "$w"; mkdir -p "$w/x"
-            curl -fsS --proto '=https' --max-redirs 0 --max-filesize 83886080 --retry 2 --retry-delay 10 -m 300 \
-                 -o "$w/p.zip" "$zip" || { echo "::warning::download failed: $zip"; return 1; }
-            python3 -I -c "$EXTRACT_PY" "$w/p.zip" "$w/x" || return 1
-            root="$w/x"; [ -d "$w/x/$slug" ] && root="$w/x/$slug" # zips hold one top-level folder named after the slug
-            timeout 20m engine/target/release/leapcheck scan-dir --db "$DB" --path "$root" --name "$slug" \
-              --version "$version" --ecosystem "wordpress-$kind" --target "$TARGETS"
-            local rc=$?; rm -rf "$w"; return $rc
-          }
-          deadline=$((SECONDS + SCAN_BUDGET_MIN * 60))
-          while IFS= read -r entry; do
-            if [ "$SECONDS" -ge "$deadline" ]; then deferred=$((deferred + 1)); continue; fi
-            slug=$(jq -r '.slug' <<<"$entry")
-            version=$(jq -r '.version // empty' <<<"$entry")
-            kind=$(jq -r '.kind // "plugin"' <<<"$entry")
-            zip=$(jq -r '.zip // empty' <<<"$entry")
-            # Only accept WordPress.org-style slugs; the list is data, never shell.
-            if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,199}$ ]] || ! [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]{1,50}$ ]] || ! [[ "$kind" =~ ^(plugin|theme)$ ]]; then
-              echo "::warning::skipping invalid entry: $entry"; failed=$((failed+1)); continue
-            fi
-            if [ -n "$zip" ] && { [ -z "$version" ] || ! [[ "$zip" =~ ^https://downloads\.wordpress\.org/${kind}/${slug}(\.[A-Za-z0-9._-]{1,60})?\.zip$ ]]; }; then
-              echo "::warning::skipping entry with an unexpected download link: $entry"; failed=$((failed+1)); continue
-            fi
-            args=(--db "$DB" --slug "$slug" --kind "$kind" --target "$TARGETS")
-            [ -n "$version" ] && args+=(--version "$version")
-            # A failed scan is recorded as a failed run in the DB (see `leapcheck runs --failed`).
-            if [ -n "$zip" ]; then
-              release_zip=$((release_zip+1))
-              if scan_release_zip 2>>"logs/shard-$SHARD.jsonl"; then ok=$((ok+1)); else
-                failed=$((failed+1)); echo "::warning::scan failed: $kind $slug $version from $zip (see logs/shard-$SHARD.jsonl)"
-              fi
-            elif timeout 20m engine/target/release/leapcheck scan-wp "${args[@]}" 2>>"logs/shard-$SHARD.jsonl"; then
-              ok=$((ok+1))
-            else
-              failed=$((failed+1))
-              echo "::warning::scan failed: $kind $slug ${version:-latest} (see logs/shard-$SHARD.jsonl)"
-            fi
-            sleep 1 # be polite to downloads.wordpress.org
-          done < "$RUNNER_TEMP/entries.jsonl"
-          [ "$deferred" -eq 0 ] || echo "::warning::time budget reached: $deferred entries deferred to the next run"
-          echo "ok=$ok failed=$failed deferred=$deferred release_zip=$release_zip"
-          mkdir -p stats
-          jq -n --argjson shard "$SHARD" --argjson ok "$ok" --argjson failed "$failed" --argjson deferred "$deferred" \
-                --argjson release_zip "$release_zip" \
-            '{shard: $shard, ok: $ok, failed: $failed, deferred: $deferred, release_zip: $release_zip}' > "stats/shard-$SHARD.json"
-          echo "SCAN_OK=$ok" >> "$GITHUB_ENV"
-          echo "SCAN_FAILED=$failed" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' > failed.txt
+          shards=$(sed -n 's/.*Scan shard \([0-9]\{1,2\}\)$/\1/p' failed.txt | sort -un | jq -R 'tonumber' | jq -cs '.')
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "Failed shards to retry once: $shards"
 
-      - name: Export static JSON
-        if: always()
-        # export prints {"exported_files":N,"out":...} on stdout and writes nothing when N is 0.
-        run: |
-          mkdir -p logs
-          [ -f "$DB" ] || { echo "no database: nothing scanned"; exit 0; }
-          engine/target/release/leapcheck export --db "$DB" --out public 2>>"logs/shard-$SHARD.jsonl"
-          engine/target/release/leapcheck health --db "$DB" --hours 24 > "logs/health-shard-$SHARD.json" 2>>"logs/shard-$SHARD.jsonl" || true
-          engine/target/release/leapcheck runs --db "$DB" --failed --limit 500 > "logs/failed-runs-shard-$SHARD.txt" 2>>"logs/shard-$SHARD.jsonl" || true
-
-      - name: Upload exported JSON
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: public-shard-${{ matrix.shard }}
-          path: public/
-          retention-days: 3
-          if-no-files-found: warn
-
-      - name: Upload shard stats
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: stats-shard-${{ matrix.shard }}
-          path: stats/
-          retention-days: 14
-          if-no-files-found: ignore
-
-      - name: Upload traces (SQLite + logs)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: traces-shard-${{ matrix.shard }}
-          path: |
-            ${{ env.DB }}
-            logs/
-          retention-days: 14
-          if-no-files-found: ignore
-
-      - name: Fail shard if most scans failed
-        # Isolated plugin failures are expected and recorded as runs; a mostly-failed shard means something
-        # systemic (network, engine bug). The job turns red; publish still keeps this shard's successful
-        # results and the previous results of everything else, and unscanned entries retry next night.
-        run: |
-          total=$((SCAN_OK + SCAN_FAILED))
-          if [ "$total" -gt 0 ] && [ $((SCAN_FAILED * 2)) -gt "$total" ]; then
-            echo "::error::$SCAN_FAILED of $total scans failed in shard $SHARD"; exit 1
-          fi
+  scan-retry:
+    name: Retry
+    needs: [plan, retry-plan]
+    if: always() && needs.retry-plan.result == 'success' && needs.retry-plan.outputs.shards != '[]'
+    uses: ./.github/workflows/scan-shard.yml
+    with:
+      shards: ${{ needs.retry-plan.outputs.shards }}
+      total: ${{ needs.plan.outputs.total }}
+      targets: ${{ needs.plan.outputs.targets }}
+      label: Retry shard
 
   publish:
     name: Merge and publish
-    needs: [plan, build, scan]
+    needs: [plan, build, scan, retry-plan, scan-retry]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Never publish from forks or non-default branches. Runs even if some shards failed: the previous
-    # site is the base, so a failed shard only means its entries keep their previous results.
+    # Never publish from forks or non-default branches. Runs even if some shards failed after their retry:
+    # the previous site is the base, so a failed shard only means its entries keep their previous results.
     if: >-
       always()
       && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       && needs.plan.result == 'success' && needs.build.result == 'success'
-      && (needs.scan.result == 'success' || needs.scan.result == 'failure')
+      && (needs.scan.result == 'success' || needs.scan.result == 'skipped'
+          || (needs.scan.result == 'failure' && needs.retry-plan.result == 'success'
+              && (needs.scan-retry.result == 'success' || needs.scan-retry.result == 'failure' || needs.scan-retry.result == 'skipped')))
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
     env:
       MODE: ${{ needs.plan.outputs.mode }}
       TOTAL: ${{ needs.plan.outputs.total }}
-      SCAN_RESULT: ${{ needs.scan.result }}
+      TODO: ${{ needs.plan.outputs.todo }}
+      TARGETS: ${{ needs.plan.outputs.targets }}
+      # The scan counts as successful when the first pass succeeded or every failed shard succeeded on retry.
+      SCAN_OK_ALL: ${{ (needs.scan.result == 'success' || needs.scan.result == 'skipped' || needs.scan-retry.result == 'success') && 'true' || 'false' }}
+      # Files per deployment the host accepts: a 32,114-file Git deployment succeeded on 2026-11-21, so we
+      # guard at 30,000 (docs/ops/runbook.md section 6). Over it, nothing is pushed.
+      MAX_SITE_FILES: "30000"
+      # Abort when the site would lose more than 10% of its packages, or the scan success rate drops more
+      # than 10% (relative) versus the previous _meta.json (only when both runs attempted >= MIN_ATTEMPTS).
+      MAX_DROP_PCT: "10"
+      MIN_ATTEMPTS: "20"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: leapcheck-bin
           path: engine/target/release
       - run: chmod +x engine/target/release/leapcheck
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: scan-plan
           path: ${{ runner.temp }}/plan
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.TODO != '0'
         with:
           pattern: public-shard-*
           path: shards
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.TODO != '0'
         with:
           pattern: stats-shard-*
           path: ${{ runner.temp }}/stats
@@ -534,10 +443,12 @@ jobs:
         # Only v1/ (JSON) is taken; all HTML is regenerated by our engine below.
         run: |
           mkdir -p public
+          echo "PREV_SITE_SHA=" >> "$GITHUB_ENV"
           set +e; git ls-remote --exit-code --heads origin site > /dev/null; rc=$?; set -e
           if [ "$rc" -eq 2 ]; then echo "No previous site: starting empty"; exit 0; fi
           [ "$rc" -eq 0 ] || { echo "::error::cannot reach the site branch; refusing to publish without history"; exit 1; }
           git fetch --no-tags --depth=1 origin site
+          echo "PREV_SITE_SHA=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           if git cat-file -e FETCH_HEAD:v1 2>/dev/null; then
             git archive --format=tar FETCH_HEAD v1 | tar -x -C public # symlinks or non-JSON fail validation
           fi
@@ -545,6 +456,7 @@ jobs:
 
       - name: Overlay the new shard results
         run: |
+          if [ "$TODO" = 0 ]; then echo "Nothing new was scanned; rebuilding the site from the previous results"; exit 0; fi
           if [ ! -d shards ] || [ -z "$(find shards -type f -print -quit)" ]; then
             echo "::error::no new results from any shard; keeping the current site"; exit 1
           fi
@@ -563,51 +475,79 @@ jobs:
           done
           for d in shards/*/; do cp -R "$d". public/; done
 
-      - name: Record build metadata (v1/_meta.json)
+      - name: Record build metadata (v1/_meta.json) and PHP release data (v1/php-versions.json)
         run: |
           stats=$(cat "$RUNNER_TEMP"/stats/shard-*.json 2>/dev/null | jq -s -c '.')
           shards_reported=$(jq length <<<"$stats")
           deferred=$(jq '[.[].deferred] | add // 0' <<<"$stats")
           complete=false
-          if [ "$SCAN_RESULT" = success ] && [ "$deferred" -eq 0 ] && [ "$shards_reported" -eq "$TOTAL" ]; then complete=true; fi
+          if [ "$TODO" = 0 ]; then complete=true
+          elif [ "$SCAN_OK_ALL" = true ] && [ "$deferred" -eq 0 ] && [ "$shards_reported" -eq "$TOTAL" ]; then complete=true; fi
           # engine_sha is the commit whose engine produced the published latest results; the next run
           # rescans everything if engine/ changed since. An unfinished full rescan keeps the old value,
           # so the next run is full again.
           prev_sha=$(jq -r '.prev_engine_sha // empty' "$RUNNER_TEMP/plan/summary.json")
           if [ "$MODE" = incremental ] || [ "$complete" = true ]; then engine_sha=$GITHUB_SHA; else engine_sha=$prev_sha; fi
+          # Targets are recorded once a full pass with them finished (or nothing changed); an unfinished
+          # full pass for new targets keeps the previous list, so the next run is full again.
+          prev_targets=$(jq -c --arg base "$BASE_TARGETS" 'if (.targets | type) == "array" then .targets else ($base | split(",")) end' "$RUNNER_TEMP/plan/prev-meta.json")
+          if [ "$MODE" = incremental ] || [ "$complete" = true ]; then targets=$(jq -cn --arg t "$TARGETS" '$t | split(",")'); else targets=$prev_targets; fi
           mkdir -p public/v1
           jq -n --arg engine_sha "$engine_sha" --arg build_sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
                 --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson complete "$complete" \
-                --argjson stats "$stats" --slurpfile plan "$RUNNER_TEMP/plan/summary.json" \
+                --argjson stats "$stats" --slurpfile plan "$RUNNER_TEMP/plan/summary.json" --argjson targets "$targets" \
                 --argjson plugins "$(find public/v1/wordpress-plugin -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
                 --argjson themes "$(find public/v1/wordpress-theme -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
                 --argjson versions "$(find public/v1 -mindepth 3 -type f -name '*.json' ! -name index.json | wc -l)" '
             {schema: 1, engine_sha: (if $engine_sha == "" then null else $engine_sha end), build_sha: $build_sha,
              generated_at: $date, run_id: $run_id, mode: $plan[0].mode, mode_reason: $plan[0].reason,
-             complete: $complete, lists: $plan[0].lists,
+             complete: $complete, targets: $targets, lists: $plan[0].lists,
              counts: {list_entries: $plan[0].list_entries, invalid: $plan[0].invalid, unavailable: $plan[0].unavailable,
                       unresolved_deferred: $plan[0].unresolved_deferred,
                       skipped_unchanged: $plan[0].skipped_unchanged, planned: $plan[0].planned,
                       planned_release_zip: ($plan[0].planned_release_zip // 0),
                       scanned_ok: ([$stats[].ok] | add // 0), scan_failed: ([$stats[].failed] | add // 0),
                       deferred: ([$stats[].deferred] | add // 0),
+                      retried_attempts: ([$stats[].retried_attempts // 0] | add // 0),
                       plugins: $plugins, themes: $themes, versions: $versions}}' > public/v1/_meta.json
+          cp "$RUNNER_TEMP/plan/php-versions.json" public/v1/php-versions.json
           cat public/v1/_meta.json
 
       - name: Validate output
         run: |
           count=$(find public -type f -name '*.json' | wc -l)
           echo "JSON files: $count"
-          [ "$count" -gt 1 ] || { echo "::error::nothing to publish; keeping the current site"; exit 1; }
+          [ "$count" -gt 2 ] || { echo "::error::nothing to publish; keeping the current site"; exit 1; }
           find public -type f -name '*.json' -print0 | xargs -0 -n 200 jq -e . > /dev/null
           # Only static data goes in: regular .json files under v1/, no HTML, scripts or symlinks.
           bad=$(find public ! -type d ! \( -type f -name '*.json' -path 'public/v1/*' \) -print)
           if [ -n "$bad" ]; then echo "::error::unexpected entries in public/:"; echo "$bad"; exit 1; fi
           du -sh public
 
+      - name: Guards against a broken or shrinking site
+        run: |
+          prev="$RUNNER_TEMP/plan/prev-meta.json"; now=public/v1/_meta.json
+          case "$MAX_DROP_PCT$MIN_ATTEMPTS" in *[!0-9]*) echo "::error::guard settings must be numbers"; exit 1;; esac
+          # 1. Packages on the site (plugins + themes) must not drop by more than MAX_DROP_PCT.
+          p_prev=$(jq '(.counts.plugins // 0) + (.counts.themes // 0)' "$prev")
+          p_now=$(jq '(.counts.plugins // 0) + (.counts.themes // 0)' "$now")
+          if [ "$p_prev" -gt 0 ] && [ $((p_now * 100)) -lt $((p_prev * (100 - MAX_DROP_PCT))) ]; then
+            echo "::error::guard: packages on the site would drop from $p_prev to $p_now (more than $MAX_DROP_PCT%); not publishing"; exit 1
+          fi
+          # 2. scanned_ok, as a share of the scans attempted, must not drop by more than MAX_DROP_PCT
+          #    (relative) versus the previous build. Raw counts are not comparable between a full and an
+          #    incremental night, so the rate is compared; tiny nights are skipped.
+          read -r ok_now att_now < <(jq -r '[.counts.scanned_ok // 0, ((.counts.scanned_ok // 0) + (.counts.scan_failed // 0))] | @tsv' "$now")
+          read -r ok_prev att_prev < <(jq -r '[.counts.scanned_ok // 0, ((.counts.scanned_ok // 0) + (.counts.scan_failed // 0))] | @tsv' "$prev")
+          if [ "$att_now" -ge "$MIN_ATTEMPTS" ] && [ "$att_prev" -ge "$MIN_ATTEMPTS" ] \
+             && [ $((ok_now * att_prev * 100)) -lt $((ok_prev * att_now * (100 - MAX_DROP_PCT))) ]; then
+            echo "::error::guard: scan success fell from $ok_prev/$att_prev to $ok_now/$att_now (more than $MAX_DROP_PCT% lower); not publishing"; exit 1
+          fi
+          echo "guards ok: packages $p_prev -> $p_now, scanned_ok $ok_prev/$att_prev -> $ok_now/$att_now"
+
       - name: Generate website (HTML pages, sitemap) from the merged results
         # Runs after the JSON validation above, so only our own engine writes HTML.
-        run: engine/target/release/leapcheck --db "$RUNNER_TEMP/site.sqlite" site --out public
+        run: engine/target/release/leapcheck --db "$RUNNER_TEMP/site.sqlite" site --out public --base-url "$SITE_URL"
 
       - name: Add the plugin download (built from this commit's plugin/ folder)
         run: |
@@ -616,33 +556,72 @@ jobs:
           cp public/download/leapcheck-*.zip public/download/leapcheck-latest.zip
           ls -la public/download
 
-      - name: Publish to the site branch (the host deploys it automatically)
-        if: github.event_name == 'schedule' || inputs.deploy
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # Files per deployment the host accepts: a 32,114-file Git deployment succeeded on 2026-11-21, so we
-          # guard at 30,000 (see docs/ops/runbook.md section 6). Over it, we still push (the
-          # site branch is the scan state the next run builds on) but turn the run red: the host may keep
-          # serving the previous deployment.
-          MAX_SITE_FILES: "30000" # 32,114 files deployed successfully in a test on 2026-11-21
+      - name: Validate the generated site
+        # A partial site is never pushed: required pages, a valid sitemap and the file limit are checked here.
         run: |
+          for f in index.html sitemap.xml robots.txt vercel.json plugins/index.html guides/index.html \
+                   v1/_meta.json v1/php-versions.json download/leapcheck-latest.zip; do
+            [ -s "public/$f" ] || { echo "::error::generated site is missing $f; not publishing"; exit 1; }
+          done
+          python3 -I -c 'import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          n = len(r.findall("{http://www.sitemaps.org/schemas/sitemap/0.9}url"))
+          sys.exit(0 if r.tag.endswith("urlset") and n > 0 else "sitemap.xml has no URLs")' public/sitemap.xml
+          if [ -n "$(find public -type l -print -quit)" ]; then echo "::error::symlinks in the site"; exit 1; fi
           files=$(find public -type f | wc -l)
           case "$MAX_SITE_FILES" in ''|*[!0-9]*) echo "::error::MAX_SITE_FILES must be a number"; exit 1;; esac
-          over=false
-          if [ "$files" -gt "$MAX_SITE_FILES" ]; then over=true
+          if [ "$files" -gt "$MAX_SITE_FILES" ]; then
+            echo "::error::site has $files files, over the host limit of $MAX_SITE_FILES; not publishing (docs/ops/runbook.md section 6)"; exit 1
           elif [ $((files * 10)) -gt $((MAX_SITE_FILES * 8)) ]; then
             echo "::warning::site has $files files, over 80% of the host limit ($MAX_SITE_FILES); see docs/ops/runbook.md section 6"
           fi
-          # The site branch holds only generated output and is replaced on every run.
+          echo "site ok: $files files"
+
+      - name: Publish to the site branch (the host deploys it automatically)
+        id: push
+        if: github.event_name == 'schedule' || inputs.deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The site branch holds only generated output and is replaced on every run. The lease makes the
+          # push fail (leaving the branch untouched) if the branch moved since this job read it.
           cd public
           git init -q
           git checkout -q -b site
           git add -A
           git -c user.name="leapcheck-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Site build ${GITHUB_RUN_ID} ($(date -u +%F))"
-          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" site
-          echo "Published $(find . -type f -not -path './.git/*' | wc -l) files to the site branch"
-          if [ "$over" = true ]; then
-            echo "::error::site has $files files, over the host limit of $MAX_SITE_FILES: the host may reject this deployment and keep the previous one live (docs/ops/runbook.md section 6)"
-            exit 1
-          fi
+          for i in 1 2 3; do
+            if git push -q --force-with-lease="site:${PREV_SITE_SHA}" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" site; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              echo "Published $(find . -type f -not -path './.git/*' | wc -l) files to the site branch"; exit 0
+            fi
+            # A rejected lease (the branch moved) is final; anything else is retried as a network error.
+            if remote=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" site); then
+              if [ "$(cut -f1 <<<"$remote")" = "$(git rev-parse HEAD)" ]; then
+                echo "pushed=true" >> "$GITHUB_OUTPUT"; echo "Published (confirmed after a push error)"; exit 0
+              elif [ "$(cut -f1 <<<"$remote")" != "$PREV_SITE_SHA" ]; then
+                echo "::error::the site branch changed during this run; not overwriting it"; exit 1
+              fi
+            fi
+            sleep $((i * 20))
+          done
+          echo "::error::push to the site branch failed; the previous site stays live"; exit 1
+
+  deploy-check:
+    name: Deploy check
+    needs: publish
+    if: needs.publish.outputs.pushed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Wait until the host serves this build
+        # The host deploys the site branch on push; this run's id must appear in the live _meta.json.
+        run: |
+          for i in $(seq 1 30); do
+            live=$(curl -fsS -m 30 "$SITE_URL/v1/_meta.json?run=$GITHUB_RUN_ID" | jq -r '.run_id // empty' 2>/dev/null || true)
+            if [ "$live" = "$GITHUB_RUN_ID" ]; then echo "live after ~$i min: run $live"; exit 0; fi
+            echo "attempt $i: live run_id ${live:-unreachable}"; sleep 60
+          done
+          echo "::error::the host still serves an older build (or is unreachable) 30 min after the push; check the latest deployment on the host"
+          exit 1

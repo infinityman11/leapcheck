@@ -1,0 +1,46 @@
+# Daily live-site health check, scheduled after the nightly publish: home page, sitemap, 5 random sitemap
+# URLs, /v1/_meta.json (generated_at under 48 h) and one API JSON; plus a check that the dates stated in
+# the guides and the site generator match the current PHP release data. A failure twice in a row opens
+# the `ops-alert` issue (ops-alert.yml).
+name: Site health
+
+on:
+  schedule:
+    - cron: "41 21 * * *" # 21:41 UTC: the nightly starts 02:17 (often hours late) and usually publishes by then
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-health
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: Live site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SITE_URL: ${{ vars.SITE_URL || 'https://leapcheck.vercel.app' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check the live site
+        run: python3 -I .github/scripts/site_health.py --base "$SITE_URL" --max-age-hours 48
+
+  facts:
+    name: PHP facts on the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Compare stated dates with php.net / endoflife.date
+        run: |
+          python3 -I .github/scripts/php_versions.py fetch --fallback lists/php-versions.json --out "$RUNNER_TEMP/php.json"
+          python3 -I .github/scripts/php_versions.py check-facts --data "$RUNNER_TEMP/php.json" \
+            --guides content/guides --site-src engine/src/site.rs

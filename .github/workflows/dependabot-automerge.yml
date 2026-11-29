@@ -1,0 +1,34 @@
+# Merge Dependabot patch/minor pull requests once every check passed (CI, licences and, for engine or
+# PHP tool changes, the golden corpus). Scheduled (not triggered by the pull request), so it runs with
+# this repository's token and never checks out or runs pull request code. Majors are left for a person.
+name: Dependabot auto-merge
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: dependabot-automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge passing patch/minor updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bash .github/scripts/dependabot_automerge.sh
