@@ -1,7 +1,7 @@
 {
   "framework": null,
   "installCommand": "",
-  "buildCommand": "rm -rf dist && git clone --quiet --depth 1 --branch site https://github.com/agkartikey575/leapcheck.git dist && rm -rf dist/.git dist/vercel.json",
+  "buildCommand": "rm -rf dist && git clone --quiet --depth 1 --branch site https://github.com/infinityman11/leapcheck.git dist && rm -rf dist/.git dist/vercel.json",
   "outputDirectory": "dist",
   "cleanUrls": true,
   "trailingSlash": true,

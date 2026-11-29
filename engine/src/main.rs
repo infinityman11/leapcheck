@@ -164,7 +164,7 @@ fn http() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .try_proxy_from_env(true)
         .timeout(std::time::Duration::from_secs(120))
-        .user_agent(concat!("leapcheck/", env!("CARGO_PKG_VERSION"), " (+https://github.com/agkartikey575/leapcheck)"))
+        .user_agent(concat!("leapcheck/", env!("CARGO_PKG_VERSION"), " (+https://github.com/infinityman11/leapcheck)"))
         .build()
 }
 
