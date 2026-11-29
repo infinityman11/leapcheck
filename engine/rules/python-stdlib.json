@@ -1,0 +1,1426 @@
+[
+ {
+  "id": "python.removed.aifc",
+  "path": "aifc",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The aifc module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "a maintained audio library, or the standard-aifc backport",
+  "provided_by": [
+   "standard-aifc"
+  ]
+ },
+ {
+  "id": "python.removed.audioop",
+  "path": "audioop",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The audioop module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the audioop-lts backport, or numpy-based processing",
+  "provided_by": [
+   "audioop-lts",
+   "standard-audioop"
+  ]
+ },
+ {
+  "id": "python.removed.cgi",
+  "path": "cgi",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The cgi module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the email or urllib.parse modules, a web framework, or the legacy-cgi backport",
+  "provided_by": [
+   "legacy-cgi"
+  ]
+ },
+ {
+  "id": "python.removed.cgitb",
+  "path": "cgitb",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The cgitb module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the traceback module, or the legacy-cgi backport",
+  "provided_by": [
+   "legacy-cgi"
+  ]
+ },
+ {
+  "id": "python.removed.chunk",
+  "path": "chunk",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The chunk module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "manual parsing with struct, or the standard-chunk backport",
+  "provided_by": [
+   "standard-chunk"
+  ]
+ },
+ {
+  "id": "python.removed.crypt",
+  "path": "crypt",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The crypt module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "hashlib, passlib or bcrypt, or the standard-crypt backport",
+  "provided_by": [
+   "standard-crypt"
+  ]
+ },
+ {
+  "id": "python.removed.imghdr",
+  "path": "imghdr",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The imghdr module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "filetype, puremagic or Pillow, or the standard-imghdr backport",
+  "provided_by": [
+   "standard-imghdr"
+  ]
+ },
+ {
+  "id": "python.removed.mailcap",
+  "path": "mailcap",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The mailcap module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the mimetypes module, or the standard-mailcap backport",
+  "provided_by": [
+   "standard-mailcap"
+  ]
+ },
+ {
+  "id": "python.removed.msilib",
+  "path": "msilib",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The msilib module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "a separate MSI tool (no standard replacement)"
+ },
+ {
+  "id": "python.removed.nis",
+  "path": "nis",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The nis module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "a separate NIS library (no standard replacement)"
+ },
+ {
+  "id": "python.removed.nntplib",
+  "path": "nntplib",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The nntplib module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the standard-nntplib backport",
+  "provided_by": [
+   "standard-nntplib"
+  ]
+ },
+ {
+  "id": "python.removed.ossaudiodev",
+  "path": "ossaudiodev",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The ossaudiodev module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "a maintained audio library (no standard replacement)"
+ },
+ {
+  "id": "python.removed.pipes",
+  "path": "pipes",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The pipes module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the subprocess module and shlex.quote(), or the standard-pipes backport",
+  "provided_by": [
+   "standard-pipes"
+  ]
+ },
+ {
+  "id": "python.removed.sndhdr",
+  "path": "sndhdr",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The sndhdr module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "filetype or puremagic, or the standard-sndhdr backport",
+  "provided_by": [
+   "standard-sndhdr"
+  ]
+ },
+ {
+  "id": "python.removed.spwd",
+  "path": "spwd",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The spwd module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the python-pam library or a system tool (no standard replacement)"
+ },
+ {
+  "id": "python.removed.sunau",
+  "path": "sunau",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The sunau module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "a maintained audio library, or the standard-sunau backport",
+  "provided_by": [
+   "standard-sunau"
+  ]
+ },
+ {
+  "id": "python.removed.telnetlib",
+  "path": "telnetlib",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The telnetlib module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "telnetlib3 or Exscript, or the standard-telnetlib backport",
+  "provided_by": [
+   "standard-telnetlib",
+   "telnetlib-313-and-up"
+  ]
+ },
+ {
+  "id": "python.removed.uu",
+  "path": "uu",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The uu module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the base64 module, or the standard-uu backport",
+  "provided_by": [
+   "standard-uu"
+  ]
+ },
+ {
+  "id": "python.removed.xdrlib",
+  "path": "xdrlib",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The xdrlib module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "struct or a maintained XDR library, or the standard-xdrlib backport",
+  "provided_by": [
+   "standard-xdrlib"
+  ]
+ },
+ {
+  "id": "python.removed.lib2to3",
+  "path": "lib2to3",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "The lib2to3 module was removed in Python 3.13 (deprecated since 3.11).",
+  "replacement": "a maintained parser such as libcst, parso or the ast module",
+  "provided_by": [
+   "standard-lib2to3"
+  ]
+ },
+ {
+  "id": "python.removed.tkinter.tix",
+  "path": "tkinter.tix",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.6",
+  "confidence": "high",
+  "message": "The tkinter.tix module was removed in Python 3.13 (deprecated since 3.6).",
+  "replacement": "tkinter.ttk"
+ },
+ {
+  "id": "python.removed.typing.io",
+  "path": "typing.io",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "The typing.io module was removed in Python 3.13 (deprecated since 3.8).",
+  "replacement": "import the names directly from typing"
+ },
+ {
+  "id": "python.removed.typing.re",
+  "path": "typing.re",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "The typing.re module was removed in Python 3.13 (deprecated since 3.8).",
+  "replacement": "import the names directly from typing"
+ },
+ {
+  "id": "python.removed.distutils",
+  "path": "distutils",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.10",
+  "confidence": "medium",
+  "message": "The distutils module was removed in Python 3.12 (PEP 632, deprecated since 3.10); it still imports when setuptools is installed, which ships a copy.",
+  "replacement": "setuptools, packaging (packaging.version instead of distutils.version) and shutil/sysconfig",
+  "provided_by": [
+   "setuptools"
+  ]
+ },
+ {
+  "id": "python.removed.asynchat",
+  "path": "asynchat",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.6",
+  "confidence": "high",
+  "message": "The asynchat module was removed in Python 3.12 (PEP 594, deprecated since 3.6).",
+  "replacement": "asyncio, or the pyasynchat backport",
+  "provided_by": [
+   "pyasynchat",
+   "standard-asynchat"
+  ]
+ },
+ {
+  "id": "python.removed.asyncore",
+  "path": "asyncore",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.6",
+  "confidence": "high",
+  "message": "The asyncore module was removed in Python 3.12 (PEP 594, deprecated since 3.6).",
+  "replacement": "asyncio, or the pyasyncore backport",
+  "provided_by": [
+   "pyasyncore",
+   "standard-asyncore"
+  ]
+ },
+ {
+  "id": "python.removed.smtpd",
+  "path": "smtpd",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.6",
+  "confidence": "high",
+  "message": "The smtpd module was removed in Python 3.12 (PEP 594, deprecated since 3.6).",
+  "replacement": "aiosmtpd",
+  "provided_by": [
+   "standard-smtpd"
+  ]
+ },
+ {
+  "id": "python.removed.imp",
+  "path": "imp",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.4",
+  "confidence": "high",
+  "message": "The imp module was removed in Python 3.12 (deprecated since 3.4).",
+  "replacement": "importlib (importlib.util, importlib.machinery)",
+  "provided_by": [
+   "zombie-imp"
+  ]
+ },
+ {
+  "id": "python.removed.xml.etree.cElementTree",
+  "path": "xml.etree.cElementTree",
+  "severity": "error",
+  "since": "3.9",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "The xml.etree.cElementTree module was removed in Python 3.9 (deprecated since 3.3).",
+  "replacement": "xml.etree.ElementTree"
+ },
+ {
+  "id": "python.removed.collections.Mapping",
+  "path": "collections.Mapping",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Mapping was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Mapping"
+ },
+ {
+  "id": "python.removed.collections.MutableMapping",
+  "path": "collections.MutableMapping",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.MutableMapping was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.MutableMapping"
+ },
+ {
+  "id": "python.removed.collections.Sequence",
+  "path": "collections.Sequence",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Sequence was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Sequence"
+ },
+ {
+  "id": "python.removed.collections.MutableSequence",
+  "path": "collections.MutableSequence",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.MutableSequence was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.MutableSequence"
+ },
+ {
+  "id": "python.removed.collections.Set",
+  "path": "collections.Set",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Set was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Set"
+ },
+ {
+  "id": "python.removed.collections.MutableSet",
+  "path": "collections.MutableSet",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.MutableSet was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.MutableSet"
+ },
+ {
+  "id": "python.removed.collections.Iterable",
+  "path": "collections.Iterable",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Iterable was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Iterable"
+ },
+ {
+  "id": "python.removed.collections.Iterator",
+  "path": "collections.Iterator",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Iterator was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Iterator"
+ },
+ {
+  "id": "python.removed.collections.Callable",
+  "path": "collections.Callable",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Callable was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Callable"
+ },
+ {
+  "id": "python.removed.collections.Hashable",
+  "path": "collections.Hashable",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Hashable was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Hashable"
+ },
+ {
+  "id": "python.removed.collections.Sized",
+  "path": "collections.Sized",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Sized was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Sized"
+ },
+ {
+  "id": "python.removed.collections.Container",
+  "path": "collections.Container",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Container was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Container"
+ },
+ {
+  "id": "python.removed.collections.Generator",
+  "path": "collections.Generator",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Generator was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Generator"
+ },
+ {
+  "id": "python.removed.collections.KeysView",
+  "path": "collections.KeysView",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.KeysView was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.KeysView"
+ },
+ {
+  "id": "python.removed.collections.ItemsView",
+  "path": "collections.ItemsView",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.ItemsView was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.ItemsView"
+ },
+ {
+  "id": "python.removed.collections.ValuesView",
+  "path": "collections.ValuesView",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.ValuesView was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.ValuesView"
+ },
+ {
+  "id": "python.removed.collections.MappingView",
+  "path": "collections.MappingView",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.MappingView was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.MappingView"
+ },
+ {
+  "id": "python.removed.collections.Awaitable",
+  "path": "collections.Awaitable",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Awaitable was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Awaitable"
+ },
+ {
+  "id": "python.removed.collections.Coroutine",
+  "path": "collections.Coroutine",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.Coroutine was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.Coroutine"
+ },
+ {
+  "id": "python.removed.collections.AsyncIterable",
+  "path": "collections.AsyncIterable",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.AsyncIterable was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.AsyncIterable"
+ },
+ {
+  "id": "python.removed.collections.AsyncIterator",
+  "path": "collections.AsyncIterator",
+  "severity": "error",
+  "since": "3.10",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "collections.AsyncIterator was removed in Python 3.10 (the alias of the ABC in collections.abc).",
+  "replacement": "collections.abc.AsyncIterator"
+ },
+ {
+  "id": "python.removed.configparser.SafeConfigParser",
+  "path": "configparser.SafeConfigParser",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "configparser.SafeConfigParser was removed in Python 3.12.",
+  "replacement": "configparser.ConfigParser"
+ },
+ {
+  "id": "python.removed.configparser.LegacyInterpolation",
+  "path": "configparser.LegacyInterpolation",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "configparser.LegacyInterpolation was removed in Python 3.13.",
+  "replacement": "configparser.BasicInterpolation or ExtendedInterpolation"
+ },
+ {
+  "id": "python.removed.ssl.wrap_socket",
+  "path": "ssl.wrap_socket",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.7",
+  "confidence": "high",
+  "message": "ssl.wrap_socket was removed in Python 3.12.",
+  "replacement": "ssl.SSLContext.wrap_socket()"
+ },
+ {
+  "id": "python.removed.ssl.match_hostname",
+  "path": "ssl.match_hostname",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.7",
+  "confidence": "high",
+  "message": "ssl.match_hostname was removed in Python 3.12.",
+  "replacement": "the hostname check built into ssl.SSLContext (check_hostname)"
+ },
+ {
+  "id": "python.removed.ssl.RAND_pseudo_bytes",
+  "path": "ssl.RAND_pseudo_bytes",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.6",
+  "confidence": "high",
+  "message": "ssl.RAND_pseudo_bytes was removed in Python 3.12.",
+  "replacement": "ssl.RAND_bytes() or os.urandom()"
+ },
+ {
+  "id": "python.removed.pkgutil.ImpImporter",
+  "path": "pkgutil.ImpImporter",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "pkgutil.ImpImporter was removed in Python 3.12.",
+  "replacement": "importlib"
+ },
+ {
+  "id": "python.removed.pkgutil.ImpLoader",
+  "path": "pkgutil.ImpLoader",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "pkgutil.ImpLoader was removed in Python 3.12.",
+  "replacement": "importlib"
+ },
+ {
+  "id": "python.removed.sqlite3.OptimizedUnicode",
+  "path": "sqlite3.OptimizedUnicode",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.10",
+  "confidence": "high",
+  "message": "sqlite3.OptimizedUnicode was removed in Python 3.12.",
+  "replacement": "str"
+ },
+ {
+  "id": "python.removed.sqlite3.enable_shared_cache",
+  "path": "sqlite3.enable_shared_cache",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.10",
+  "confidence": "high",
+  "message": "sqlite3.enable_shared_cache was removed in Python 3.12.",
+  "replacement": "a shared-cache URI (file:...?cache=shared)"
+ },
+ {
+  "id": "python.removed.locale.format",
+  "path": "locale.format",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.7",
+  "confidence": "high",
+  "message": "locale.format was removed in Python 3.12.",
+  "replacement": "locale.format_string()"
+ },
+ {
+  "id": "python.removed.importlib.util.set_package",
+  "path": "importlib.util.set_package",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.4",
+  "confidence": "high",
+  "message": "importlib.util.set_package was removed in Python 3.12.",
+  "replacement": "set __package__ through the module spec"
+ },
+ {
+  "id": "python.removed.importlib.util.set_loader",
+  "path": "importlib.util.set_loader",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.4",
+  "confidence": "high",
+  "message": "importlib.util.set_loader was removed in Python 3.12.",
+  "replacement": "set __loader__ through the module spec"
+ },
+ {
+  "id": "python.removed.importlib.util.module_for_loader",
+  "path": "importlib.util.module_for_loader",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.4",
+  "confidence": "high",
+  "message": "importlib.util.module_for_loader was removed in Python 3.12.",
+  "replacement": "importlib.abc.Loader.exec_module()"
+ },
+ {
+  "id": "python.removed.importlib.abc.Finder",
+  "path": "importlib.abc.Finder",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "importlib.abc.Finder was removed in Python 3.12.",
+  "replacement": "importlib.abc.MetaPathFinder or PathEntryFinder"
+ },
+ {
+  "id": "python.removed.inspect.getargspec",
+  "path": "inspect.getargspec",
+  "severity": "error",
+  "since": "3.11",
+  "deprecated_since": "3.0",
+  "confidence": "high",
+  "message": "inspect.getargspec was removed in Python 3.11.",
+  "replacement": "inspect.signature() or inspect.getfullargspec()"
+ },
+ {
+  "id": "python.removed.inspect.formatargspec",
+  "path": "inspect.formatargspec",
+  "severity": "error",
+  "since": "3.11",
+  "deprecated_since": "3.5",
+  "confidence": "high",
+  "message": "inspect.formatargspec was removed in Python 3.11.",
+  "replacement": "inspect.signature()"
+ },
+ {
+  "id": "python.removed.asyncio.coroutine",
+  "path": "asyncio.coroutine",
+  "severity": "error",
+  "since": "3.11",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "asyncio.coroutine was removed in Python 3.11.",
+  "replacement": "async def"
+ },
+ {
+  "id": "python.removed.time.clock",
+  "path": "time.clock",
+  "severity": "error",
+  "since": "3.8",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "time.clock was removed in Python 3.8.",
+  "replacement": "time.perf_counter() or time.process_time()"
+ },
+ {
+  "id": "python.removed.platform.linux_distribution",
+  "path": "platform.linux_distribution",
+  "severity": "error",
+  "since": "3.8",
+  "deprecated_since": "3.5",
+  "confidence": "high",
+  "message": "platform.linux_distribution was removed in Python 3.8.",
+  "replacement": "the distro package or platform.freedesktop_os_release()"
+ },
+ {
+  "id": "python.removed.platform.dist",
+  "path": "platform.dist",
+  "severity": "error",
+  "since": "3.8",
+  "deprecated_since": "3.5",
+  "confidence": "high",
+  "message": "platform.dist was removed in Python 3.8.",
+  "replacement": "the distro package or platform.freedesktop_os_release()"
+ },
+ {
+  "id": "python.removed.cgi.escape",
+  "path": "cgi.escape",
+  "severity": "error",
+  "since": "3.8",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "cgi.escape was removed in Python 3.8.",
+  "replacement": "html.escape()"
+ },
+ {
+  "id": "python.removed.base64.encodestring",
+  "path": "base64.encodestring",
+  "severity": "error",
+  "since": "3.9",
+  "deprecated_since": "3.1",
+  "confidence": "high",
+  "message": "base64.encodestring was removed in Python 3.9.",
+  "replacement": "base64.encodebytes()"
+ },
+ {
+  "id": "python.removed.base64.decodestring",
+  "path": "base64.decodestring",
+  "severity": "error",
+  "since": "3.9",
+  "deprecated_since": "3.1",
+  "confidence": "high",
+  "message": "base64.decodestring was removed in Python 3.9.",
+  "replacement": "base64.decodebytes()"
+ },
+ {
+  "id": "python.removed.fractions.gcd",
+  "path": "fractions.gcd",
+  "severity": "error",
+  "since": "3.9",
+  "deprecated_since": "3.5",
+  "confidence": "high",
+  "message": "fractions.gcd was removed in Python 3.9.",
+  "replacement": "math.gcd()"
+ },
+ {
+  "id": "python.removed.sys.getcheckinterval",
+  "path": "sys.getcheckinterval",
+  "severity": "error",
+  "since": "3.9",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "sys.getcheckinterval was removed in Python 3.9.",
+  "replacement": "sys.getswitchinterval()"
+ },
+ {
+  "id": "python.removed.sys.setcheckinterval",
+  "path": "sys.setcheckinterval",
+  "severity": "error",
+  "since": "3.9",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "sys.setcheckinterval was removed in Python 3.9.",
+  "replacement": "sys.setswitchinterval()"
+ },
+ {
+  "id": "python.removed.unittest.makeSuite",
+  "path": "unittest.makeSuite",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "unittest.makeSuite was removed in Python 3.13.",
+  "replacement": "unittest.TestLoader.loadTestsFromTestCase()"
+ },
+ {
+  "id": "python.removed.unittest.findTestCases",
+  "path": "unittest.findTestCases",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "unittest.findTestCases was removed in Python 3.13.",
+  "replacement": "unittest.TestLoader.loadTestsFromModule()"
+ },
+ {
+  "id": "python.removed.unittest.getTestCaseNames",
+  "path": "unittest.getTestCaseNames",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "unittest.getTestCaseNames was removed in Python 3.13.",
+  "replacement": "unittest.TestLoader.getTestCaseNames()"
+ },
+ {
+  "id": "python.removed.unittest._TextTestResult",
+  "path": "unittest._TextTestResult",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "unittest._TextTestResult was removed in Python 3.12.",
+  "replacement": "unittest.TextTestResult"
+ },
+ {
+  "id": "python.removed.locale.resetlocale",
+  "path": "locale.resetlocale",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "locale.resetlocale was removed in Python 3.13.",
+  "replacement": "locale.setlocale(locale.LC_ALL, '')"
+ },
+ {
+  "id": "python.removed.re.template",
+  "path": "re.template",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "re.template was removed in Python 3.13.",
+  "replacement": "re.compile()"
+ },
+ {
+  "id": "python.removed.re.TEMPLATE",
+  "path": "re.TEMPLATE",
+  "severity": "error",
+  "since": "3.13",
+  "deprecated_since": "3.11",
+  "confidence": "high",
+  "message": "re.TEMPLATE was removed in Python 3.13.",
+  "replacement": "drop the flag"
+ },
+ {
+  "id": "python.removed.ast.Num",
+  "path": "ast.Num",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "ast.Num was removed in Python 3.14.",
+  "replacement": "ast.Constant"
+ },
+ {
+  "id": "python.removed.ast.Str",
+  "path": "ast.Str",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "ast.Str was removed in Python 3.14.",
+  "replacement": "ast.Constant"
+ },
+ {
+  "id": "python.removed.ast.Bytes",
+  "path": "ast.Bytes",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "ast.Bytes was removed in Python 3.14.",
+  "replacement": "ast.Constant"
+ },
+ {
+  "id": "python.removed.ast.NameConstant",
+  "path": "ast.NameConstant",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "ast.NameConstant was removed in Python 3.14.",
+  "replacement": "ast.Constant"
+ },
+ {
+  "id": "python.removed.ast.Ellipsis",
+  "path": "ast.Ellipsis",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.8",
+  "confidence": "high",
+  "message": "ast.Ellipsis was removed in Python 3.14.",
+  "replacement": "ast.Constant"
+ },
+ {
+  "id": "python.removed.importlib.abc.ResourceReader",
+  "path": "importlib.abc.ResourceReader",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "importlib.abc.ResourceReader was removed in Python 3.14.",
+  "replacement": "importlib.resources.abc.ResourceReader"
+ },
+ {
+  "id": "python.removed.importlib.abc.Traversable",
+  "path": "importlib.abc.Traversable",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "importlib.abc.Traversable was removed in Python 3.14.",
+  "replacement": "importlib.resources.abc.Traversable"
+ },
+ {
+  "id": "python.removed.importlib.abc.TraversableResources",
+  "path": "importlib.abc.TraversableResources",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "importlib.abc.TraversableResources was removed in Python 3.14.",
+  "replacement": "importlib.resources.abc.TraversableResources"
+ },
+ {
+  "id": "python.removed.pkgutil.find_loader",
+  "path": "pkgutil.find_loader",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "pkgutil.find_loader was removed in Python 3.14.",
+  "replacement": "importlib.util.find_spec()"
+ },
+ {
+  "id": "python.removed.pkgutil.get_loader",
+  "path": "pkgutil.get_loader",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "pkgutil.get_loader was removed in Python 3.14.",
+  "replacement": "importlib.util.find_spec()"
+ },
+ {
+  "id": "python.removed.pty.master_open",
+  "path": "pty.master_open",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "pty.master_open was removed in Python 3.14.",
+  "replacement": "pty.openpty()"
+ },
+ {
+  "id": "python.removed.pty.slave_open",
+  "path": "pty.slave_open",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "pty.slave_open was removed in Python 3.14.",
+  "replacement": "pty.openpty()"
+ },
+ {
+  "id": "python.removed.sqlite3.version",
+  "path": "sqlite3.version",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "sqlite3.version was removed in Python 3.14.",
+  "replacement": "sqlite3.sqlite_version (SQLite library version) or the package version of your driver"
+ },
+ {
+  "id": "python.removed.sqlite3.version_info",
+  "path": "sqlite3.version_info",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "sqlite3.version_info was removed in Python 3.14.",
+  "replacement": "sqlite3.sqlite_version_info"
+ },
+ {
+  "id": "python.removed.urllib.request.URLopener",
+  "path": "urllib.request.URLopener",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "urllib.request.URLopener was removed in Python 3.14.",
+  "replacement": "urllib.request.urlopen() or an opener from build_opener()"
+ },
+ {
+  "id": "python.removed.urllib.request.FancyURLopener",
+  "path": "urllib.request.FancyURLopener",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.3",
+  "confidence": "high",
+  "message": "urllib.request.FancyURLopener was removed in Python 3.14.",
+  "replacement": "urllib.request.urlopen() or an opener from build_opener()"
+ },
+ {
+  "id": "python.removed.asyncio.AbstractChildWatcher",
+  "path": "asyncio.AbstractChildWatcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.AbstractChildWatcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.SafeChildWatcher",
+  "path": "asyncio.SafeChildWatcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.SafeChildWatcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.FastChildWatcher",
+  "path": "asyncio.FastChildWatcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.FastChildWatcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.MultiLoopChildWatcher",
+  "path": "asyncio.MultiLoopChildWatcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.MultiLoopChildWatcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.PidfdChildWatcher",
+  "path": "asyncio.PidfdChildWatcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.PidfdChildWatcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.ThreadedChildWatcher",
+  "path": "asyncio.ThreadedChildWatcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.ThreadedChildWatcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.get_child_watcher",
+  "path": "asyncio.get_child_watcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.get_child_watcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.asyncio.set_child_watcher",
+  "path": "asyncio.set_child_watcher",
+  "severity": "error",
+  "since": "3.14",
+  "deprecated_since": "3.12",
+  "confidence": "high",
+  "message": "asyncio.set_child_watcher was removed in Python 3.14.",
+  "replacement": "nothing: asyncio manages child processes itself"
+ },
+ {
+  "id": "python.removed.method.failUnless",
+  "method": "failUnless",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failUnless() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertTrue()"
+ },
+ {
+  "id": "python.removed.method.failIf",
+  "method": "failIf",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failIf() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertFalse()"
+ },
+ {
+  "id": "python.removed.method.failUnlessEqual",
+  "method": "failUnlessEqual",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failUnlessEqual() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertEqual()"
+ },
+ {
+  "id": "python.removed.method.failIfEqual",
+  "method": "failIfEqual",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failIfEqual() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertNotEqual()"
+ },
+ {
+  "id": "python.removed.method.failUnlessAlmostEqual",
+  "method": "failUnlessAlmostEqual",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failUnlessAlmostEqual() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertAlmostEqual()"
+ },
+ {
+  "id": "python.removed.method.failIfAlmostEqual",
+  "method": "failIfAlmostEqual",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failIfAlmostEqual() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertNotAlmostEqual()"
+ },
+ {
+  "id": "python.removed.method.failUnlessRaises",
+  "method": "failUnlessRaises",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The failUnlessRaises() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertRaises()"
+ },
+ {
+  "id": "python.removed.method.assert_",
+  "method": "assert_",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assert_() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertTrue()"
+ },
+ {
+  "id": "python.removed.method.assertEquals",
+  "method": "assertEquals",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertEquals() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertEqual()"
+ },
+ {
+  "id": "python.removed.method.assertNotEquals",
+  "method": "assertNotEquals",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertNotEquals() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertNotEqual()"
+ },
+ {
+  "id": "python.removed.method.assertAlmostEquals",
+  "method": "assertAlmostEquals",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertAlmostEquals() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertAlmostEqual()"
+ },
+ {
+  "id": "python.removed.method.assertNotAlmostEquals",
+  "method": "assertNotAlmostEquals",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertNotAlmostEquals() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertNotAlmostEqual()"
+ },
+ {
+  "id": "python.removed.method.assertRegexpMatches",
+  "method": "assertRegexpMatches",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertRegexpMatches() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertRegex()"
+ },
+ {
+  "id": "python.removed.method.assertRaisesRegexp",
+  "method": "assertRaisesRegexp",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertRaisesRegexp() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertRaisesRegex()"
+ },
+ {
+  "id": "python.removed.method.assertNotRegexpMatches",
+  "method": "assertNotRegexpMatches",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertNotRegexpMatches() method alias of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "self.assertNotRegex()"
+ },
+ {
+  "id": "python.removed.method.assertDictContainsSubset",
+  "method": "assertDictContainsSubset",
+  "receiver": "self",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "high",
+  "message": "The assertDictContainsSubset() method of unittest.TestCase was removed in Python 3.12.",
+  "replacement": "assertLessEqual(subset.items(), dict.items()) or an explicit check"
+ },
+ {
+  "id": "python.removed.method.readfp",
+  "method": "readfp",
+  "receiver": "",
+  "requires_import": "configparser",
+  "severity": "error",
+  "since": "3.12",
+  "deprecated_since": "3.2",
+  "confidence": "medium",
+  "message": "ConfigParser.readfp() was removed in Python 3.12.",
+  "replacement": "read_file()"
+ },
+ {
+  "id": "python.deprecated.datetime.datetime.utcnow",
+  "path": "datetime.datetime.utcnow",
+  "severity": "warning",
+  "since": "3.12",
+  "confidence": "high",
+  "message": "datetime.datetime.utcnow is deprecated since Python 3.12.",
+  "replacement": "datetime.datetime.now(datetime.timezone.utc)"
+ },
+ {
+  "id": "python.deprecated.datetime.datetime.utcfromtimestamp",
+  "path": "datetime.datetime.utcfromtimestamp",
+  "severity": "warning",
+  "since": "3.12",
+  "confidence": "high",
+  "message": "datetime.datetime.utcfromtimestamp is deprecated since Python 3.12.",
+  "replacement": "datetime.datetime.fromtimestamp(ts, datetime.timezone.utc)"
+ },
+ {
+  "id": "python.deprecated.typing.ByteString",
+  "path": "typing.ByteString",
+  "severity": "warning",
+  "since": "3.12",
+  "confidence": "high",
+  "message": "typing.ByteString is deprecated since Python 3.12.",
+  "replacement": "bytes or collections.abc.Buffer"
+ },
+ {
+  "id": "python.deprecated.collections.abc.ByteString",
+  "path": "collections.abc.ByteString",
+  "severity": "warning",
+  "since": "3.12",
+  "confidence": "high",
+  "message": "collections.abc.ByteString is deprecated since Python 3.12.",
+  "replacement": "bytes or collections.abc.Buffer"
+ },
+ {
+  "id": "python.deprecated.locale.getdefaultlocale",
+  "path": "locale.getdefaultlocale",
+  "severity": "warning",
+  "since": "3.11",
+  "confidence": "high",
+  "message": "locale.getdefaultlocale is deprecated since Python 3.11; it is scheduled for removal in 3.15.",
+  "replacement": "locale.getlocale() or locale.setlocale(locale.LC_ALL, '')"
+ },
+ {
+  "id": "python.deprecated.typing.no_type_check_decorator",
+  "path": "typing.no_type_check_decorator",
+  "severity": "warning",
+  "since": "3.13",
+  "confidence": "high",
+  "message": "typing.no_type_check_decorator is deprecated since Python 3.13; it is scheduled for removal in 3.15.",
+  "replacement": "nothing (it has no effect in type checkers)"
+ },
+ {
+  "id": "python.deprecated.asyncio.iscoroutinefunction",
+  "path": "asyncio.iscoroutinefunction",
+  "severity": "warning",
+  "since": "3.14",
+  "confidence": "high",
+  "message": "asyncio.iscoroutinefunction is deprecated since Python 3.14; it is scheduled for removal in 3.16.",
+  "replacement": "inspect.iscoroutinefunction()"
+ },
+ {
+  "id": "python.deprecated.asyncio.get_event_loop",
+  "path": "asyncio.get_event_loop",
+  "severity": "warning",
+  "since": "3.14",
+  "confidence": "low",
+  "message": "asyncio.get_event_loop is deprecated since Python 3.14; since 3.14 it raises RuntimeError when no event loop is set (fine inside a running coroutine).",
+  "replacement": "asyncio.run(), or asyncio.get_running_loop() inside a coroutine"
+ },
+ {
+  "id": "python.deprecated.sre_compile",
+  "path": "sre_compile",
+  "severity": "warning",
+  "since": "3.11",
+  "confidence": "high",
+  "message": "The sre_compile module is deprecated since Python 3.11.",
+  "replacement": "the re module"
+ },
+ {
+  "id": "python.deprecated.sre_parse",
+  "path": "sre_parse",
+  "severity": "warning",
+  "since": "3.11",
+  "confidence": "high",
+  "message": "The sre_parse module is deprecated since Python 3.11.",
+  "replacement": "the re module"
+ },
+ {
+  "id": "python.deprecated.sre_constants",
+  "path": "sre_constants",
+  "severity": "warning",
+  "since": "3.11",
+  "confidence": "high",
+  "message": "The sre_constants module is deprecated since Python 3.11.",
+  "replacement": "the re module"
+ }
+]

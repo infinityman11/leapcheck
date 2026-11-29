@@ -103,5 +103,10 @@ pub fn open(path: &str) -> Result<Connection> {
         );
         "#,
     )?;
+    // Added for PyPI: ecosystem-specific package metadata as a JSON object.
+    let has_extra: bool = conn.prepare("SELECT 1 FROM pragma_table_info('package_meta') WHERE name='extra'")?.exists([])?;
+    if !has_extra {
+        conn.execute("ALTER TABLE package_meta ADD COLUMN extra TEXT", [])?;
+    }
     Ok(conn)
 }

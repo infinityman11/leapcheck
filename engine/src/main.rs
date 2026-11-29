@@ -4,6 +4,8 @@ mod db;
 mod detect;
 mod model;
 mod php;
+mod pypi;
+mod python;
 mod site;
 mod trace;
 #[cfg(test)] mod tests_verdicts;
@@ -18,17 +20,17 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_ZIP_BYTES: u64 = 80 * 1024 * 1024;
-const MAX_UNPACKED_BYTES: u64 = 400 * 1024 * 1024;
+pub const MAX_UNPACKED_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(name = "leapcheck", version, about = "Check before you leap: upgrade-readiness scanner")]
-struct Cli {
+pub struct Cli {
     /// SQLite database path
     #[arg(long, global = true, default_value = "data/leapcheck.sqlite")]
     db: String,
     /// Directory holding detection rules
     #[arg(long, global = true, default_value = "engine/rules")]
-    rules: PathBuf,
+    pub rules: PathBuf,
     /// Directory holding the PHP tools (composer install)
     #[arg(long, global = true, default_value = "tools/php")]
     php_tools: PathBuf,
@@ -52,6 +54,22 @@ enum Cmd {
         /// Target PHP version(s), repeatable or comma separated, e.g. 8.3,8.4,8.5
         #[arg(long, value_delimiter = ',', default_value = "8.4")]
         target: Vec<String>,
+    },
+    /// Download a PyPI package (pure-Python wheel, else sdist) and scan it for Python versions.
+    /// Files come only from files.pythonhosted.org via the PyPI JSON API and are checked against
+    /// the published SHA-256. Package code is never executed.
+    ScanPypi {
+        #[arg(long)]
+        name: String,
+        /// Version to scan (default: latest)
+        #[arg(long)]
+        version: Option<String>,
+        /// Target Python version(s), e.g. 3.12,3.13,3.14
+        #[arg(long, value_delimiter = ',', default_value = "3.12,3.13,3.14")]
+        target: Vec<String>,
+        /// Popularity rank from lists/top-pypi.json, stored with the results
+        #[arg(long)]
+        rank: Option<i64>,
     },
     /// Scan a local directory. --display-name and --installs store the package metadata that
     /// scan-wp reads from the WordPress.org API.
@@ -124,6 +142,12 @@ fn run(cli: Cli) -> Result<()> {
             }
             let run = trace::Run::start(&conn, "scan_package", json!({"ecosystem": eco, "slug": slug, "version": version, "targets": target}))?;
             let res = scan_wp(&cli, &conn, &run, eco, slug, version.clone(), target);
+            run.finish(&res)?;
+            res
+        }
+        Cmd::ScanPypi { name, version, target, rank } => {
+            let run = trace::Run::start(&conn, "scan_package", json!({"ecosystem": "pypi", "name": name, "version": version, "targets": target, "rank": rank}))?;
+            let res = pypi::scan_pypi(&cli, &conn, &run, name, version.clone(), target, *rank);
             run.finish(&res)?;
             res
         }
@@ -341,6 +365,10 @@ fn scan_root(cli: &Cli, conn: &Connection, run: &trace::Run, eco: &str, name: &s
     if !root.is_dir() {
         bail!("not a directory: {}", root.display());
     }
+    if eco == "pypi" {
+        let meta = python::read_meta(root);
+        return pypi::scan_python_root(cli, conn, run, name, version, root, targets, meta);
+    }
     let rules = run.step("load_rules", || detect::Rules::load(&cli.rules))?;
     run.note("load_rules", &rules.summary())?;
     let analyzer = run.step("locate_analyzer", || php::PhpCompatibility::locate(&cli.php_tools))?;
@@ -364,7 +392,7 @@ fn scan_root(cli: &Cli, conn: &Connection, run: &trace::Run, eco: &str, name: &s
         per_target.push((t.clone(), findings));
     }
     let confirmed = |f: &Finding| rules.is_confirmed_break(name, f);
-    run.step("store", || store(conn, &run.id, eco, name, version, &components, &requirements, &per_target, encoded, &confirmed))?;
+    run.step("store", || store(conn, &run.id, eco, "php", name, version, &components, &requirements, &per_target, encoded, &confirmed))?;
     Ok(())
 }
 
@@ -377,6 +405,7 @@ fn store(
     conn: &Connection,
     run_id: &str,
     eco: &str,
+    runtime: &str,
     name: &str,
     version: &str,
     comps: &[Component],
@@ -401,7 +430,7 @@ fn store(
     }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     for (t, findings) in per_target {
-        let target = format!("php:{t}");
+        let target = format!("{runtime}:{t}");
         let errors = findings.iter().filter(|f| f.severity == "error").count() as i64;
         let warnings = findings.iter().filter(|f| f.severity == "warning").count() as i64;
         // Errors only inside bundled third-party libraries may sit in code the plugin never
@@ -476,15 +505,19 @@ fn export(conn: &Connection, out: &Path) -> Result<usize> {
             .prepare("SELECT name, evidence_file, evidence_line FROM requirement WHERE package_version_id=?1 ORDER BY name")?
             .query_map(params![pv], |r| Ok(json!({"name": r.get::<_, String>(0)?, "evidence_file": r.get::<_, String>(1)?, "evidence_line": r.get::<_, i64>(2)?})))?
             .collect::<Result<_, _>>()?;
-        let meta: Option<(Option<String>, Option<i64>)> = conn
-            .query_row("SELECT display_name, active_installs FROM package_meta WHERE ecosystem=?1 AND name=?2", params![eco, name], |r| Ok((r.get(0)?, r.get(1)?)))
+        let meta: Option<(Option<String>, Option<i64>, Option<String>)> = conn
+            .query_row("SELECT display_name, active_installs, extra FROM package_meta WHERE ecosystem=?1 AND name=?2", params![eco, name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
-        let (display_name, active_installs) = meta.unwrap_or((None, None));
-        let doc = json!({
+        let (display_name, active_installs, extra) = meta.unwrap_or((None, None, None));
+        let mut doc = json!({
             "schema": 1, "ecosystem": eco, "name": name, "version": version, "scanned_at": scanned_at,
             "display_name": display_name, "active_installs": active_installs,
             "engine_version": trace::ENGINE_VERSION, "targets": targets, "components": comps, "requirements": reqs
         });
+        // Ecosystem-specific package metadata (PyPI: Requires-Python, classifiers, rank), additive.
+        if let Some(x) = extra.and_then(|x| serde_json::from_str::<serde_json::Value>(&x).ok()).filter(|x| x.is_object()) {
+            doc["metadata"] = x;
+        }
         let dir = out.join("v1").join(&eco).join(&name);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(format!("{version}.json")), serde_json::to_vec(&doc)?)?;

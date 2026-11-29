@@ -1,0 +1,20 @@
+[
+  {"name": "requests", "version": "2.32.3", "expected": {"python:3.12": "compatible", "python:3.13": "compatible", "python:3.14": "compatible"},
+   "why": "Hand-checked 2026-11-29: no removed or deprecated stdlib use in runtime code. Popular baseline."},
+  {"name": "six", "version": "1.16.0", "expected": {"python:3.12": "compatible", "python:3.13": "compatible", "python:3.14": "compatible"},
+   "why": "Hand-checked 2026-11-29: Python 2 branches sit behind PY2/PY34 checks; no unguarded removal."},
+  {"name": "pyyaml", "version": "6.0.2", "expected": {"python:3.12": "compatible", "python:3.13": "compatible", "python:3.14": "compatible"},
+   "why": "Hand-checked 2026-11-29: base64.decodestring/encodestring only inside hasattr(base64, ...) checks (lib/yaml/constructor.py:305, representer.py:154) -> guarded info."},
+  {"name": "setuptools", "version": "75.8.0", "expected": {"python:3.12": "issues", "python:3.13": "issues", "python:3.14": "issues"},
+   "why": "Hand-checked 2026-11-29: setuptools ships distutils itself, so its distutils imports are not findings. pkgutil.ImpImporter is behind hasattr (guarded). Warnings: ast.Num/Str/NameConstant in vendored inflect (setuptools/_vendor/inflect/__init__.py:2241, deprecated, removed in 3.14 but only in bundled code -> issues) and typing.no_type_check_decorator in vendored typing_extensions."},
+  {"name": "nose", "version": "1.3.7", "expected": {"python:3.12": "breaks", "python:3.13": "breaks", "python:3.14": "breaks"},
+   "why": "Hand-checked 2026-11-29: unguarded collections.Callable (nose/suite.py:106, removed in 3.10), import imp (nose/importer.py:12, removed in 3.12), inspect.getargspec (nose/util.py:453). nose is known not to run on Python 3.10+."},
+  {"name": "webob", "version": "1.8.7", "expected": {"python:3.12": "issues", "python:3.13": "breaks", "python:3.14": "breaks"},
+   "why": "Hand-checked 2026-11-29: unguarded `from cgi import parse_header` (webob/compat.py:5); cgi is deprecated in 3.12 and removed in 3.13. Fixed upstream in 1.8.8 with a legacy-cgi dependency. Also datetime.utcnow warnings."},
+  {"name": "webob", "version": "1.8.9", "expected": {"python:3.12": "issues", "python:3.13": "issues", "python:3.14": "issues"},
+   "why": "Hand-checked 2026-11-29: the same cgi imports, but Requires-Dist has legacy-cgi for Python 3.13+, so they are info. datetime.utcnow warnings remain (webob/response.py:1054)."},
+  {"name": "pyftpdlib", "version": "1.5.10", "expected": {"python:3.12": "issues", "python:3.13": "issues", "python:3.14": "issues"},
+   "why": "Hand-checked 2026-11-29: asynchat/asyncore only in the `else` of `if PY3:` (handlers.py:63, ioloop.py:88), bundled _asynchat/_asyncore used on Python 3; crypt/spwd inside try/except ImportError (authorizers.py:408). One warning: datetime.utcfromtimestamp (handlers.py:2977)."},
+  {"name": "python-telegram-bot", "version": "13.15", "expected": {"python:3.12": "issues", "python:3.13": "breaks", "python:3.14": "breaks"},
+   "why": "Hand-checked 2026-11-29: unguarded top-level `import imghdr` (telegram/files/inputfile.py:22); imghdr was removed in 3.13. Vendored urllib3 copy uses guarded fallbacks only."}
+]

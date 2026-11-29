@@ -3,13 +3,16 @@
 
 use anyhow::Result;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 const DEADLINE: &str = "2026-12-31T23:59:59Z";
 const MAIN_TARGET: &str = "php:8.4";
 const TARGETS: [&str; 3] = ["php:8.3", "php:8.4", "php:8.5"];
+/// Python packages: the headline target and the chips shown on every package page.
+const PY_MAIN_TARGET: &str = "python:3.13";
+const PY_TARGETS: [&str; 3] = ["python:3.12", "python:3.13", "python:3.14"];
 const MAX_ROWS: usize = 50;
 /// The public source repository, linked from every page.
 const REPO_URL: &str = "https://github.com/infinityman11/leapcheck";
@@ -97,33 +100,158 @@ struct Target {
     findings: Vec<(String, String, String, String, String, i64, Option<String>)>, // rule, severity, confidence, message, file, line, component
 }
 
-/// Which WordPress.org directory a package comes from. Plugins and themes live in separate URL
-/// namespaces because a plugin and a theme may share a slug.
+/// Which directory a package comes from: WordPress.org plugins and themes (separate URL
+/// namespaces because a plugin and a theme may share a slug) or PyPI.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Kind {
     Plugin,
     Theme,
+    Python,
 }
 
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::Plugin, Kind::Theme];
+    const ALL: [Kind; 3] = [Kind::Plugin, Kind::Theme, Kind::Python];
+    /// The WordPress kinds (library index, plugin-specific copy).
+    const WP: [Kind; 2] = [Kind::Plugin, Kind::Theme];
     /// Folder under v1/ holding the exported JSON.
     fn eco(self) -> &'static str {
-        match self { Kind::Plugin => "wordpress-plugin", Kind::Theme => "wordpress-theme" }
+        match self { Kind::Plugin => "wordpress-plugin", Kind::Theme => "wordpress-theme", Kind::Python => "pypi" }
     }
-    /// Site folder and the WordPress.org directory path ("plugins" / "themes").
+    /// Site folder ("plugins" / "themes" are also the WordPress.org directory paths).
     fn dir(self) -> &'static str {
-        match self { Kind::Plugin => "plugins", Kind::Theme => "themes" }
+        match self { Kind::Plugin => "plugins", Kind::Theme => "themes", Kind::Python => "python" }
     }
     /// Singular noun, also the WordPress.org support-forum path ("plugin" / "theme").
     fn noun(self) -> &'static str {
-        match self { Kind::Plugin => "plugin", Kind::Theme => "theme" }
+        match self { Kind::Plugin => "plugin", Kind::Theme => "theme", Kind::Python => "package" }
     }
     fn title(self) -> &'static str {
-        match self { Kind::Plugin => "Plugin", Kind::Theme => "Theme" }
+        match self { Kind::Plugin => "Plugin", Kind::Theme => "Theme", Kind::Python => "Package" }
     }
     fn plural_title(self) -> &'static str {
-        match self { Kind::Plugin => "Plugins", Kind::Theme => "Themes" }
+        match self { Kind::Plugin => "Plugins", Kind::Theme => "Themes", Kind::Python => "Python packages" }
+    }
+    /// The target the page headline answers for.
+    fn main_target(self) -> &'static str {
+        if self == Kind::Python { PY_MAIN_TARGET } else { MAIN_TARGET }
+    }
+    /// Runtime name shown with versions: "PHP" / "Python".
+    fn runtime(self) -> &'static str {
+        if self == Kind::Python { "Python" } else { "PHP" }
+    }
+}
+
+/// End of security support for the oldest PHP branch still supported (the home countdown).
+#[derive(Clone, Debug, PartialEq)]
+struct Eol {
+    branch: String,
+    /// YYYY-MM-DD
+    date: String,
+}
+
+/// Build-time facts read from data, not code: which PHP targets the results contain, how far
+/// the PHP rules are complete, and the PHP end-of-life date.
+#[derive(Clone, Debug)]
+struct Site {
+    /// PHP targets present in the exported results ("php:8.3", ...), oldest first.
+    php_targets: Vec<String>,
+    /// Newest PHP version the rules cover in full (rules/php-rule-coverage.json); results for
+    /// newer targets are "early results".
+    full_through: String,
+    eol: Eol,
+}
+
+impl Default for Site {
+    fn default() -> Self {
+        Site { php_targets: TARGETS.iter().map(|s| s.to_string()).collect(), full_through: "8.5".into(), eol: Eol { branch: "8.2".into(), date: DEADLINE[..10].into() } }
+    }
+}
+
+impl Site {
+    /// `rules` holds php-rule-coverage.json; `versions` is the PHP branch list
+    /// (v1/php-versions.json in the site output, else lists/php-versions.json).
+    fn load(rules: &Path, versions: &[&Path], pkgs: &[Pkg], today: &str) -> Site {
+        let mut site = Site::default();
+        let mut found: Vec<String> = pkgs.iter().filter(|p| Kind::WP.contains(&p.kind)).flat_map(|p| p.targets.keys()).filter(|t| t.starts_with("php:")).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        found.sort_by(|a, b| crate::detect::ver_cmp(&a[4..], &b[4..]));
+        if !found.is_empty() {
+            site.php_targets = found;
+        }
+        if let Some(v) = std::fs::read_to_string(rules.join("php-rule-coverage.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+            if let Some(t) = v["full_coverage_through"].as_str().filter(|t| t.split('.').count() == 2) {
+                site.full_through = t.to_string();
+            }
+        }
+        if let Some(e) = versions.iter().find_map(|p| std::fs::read_to_string(p).ok()).and_then(|s| eol_from_versions(&s, today)) {
+            site.eol = e;
+        }
+        site
+    }
+
+    /// True for a PHP target newer than the rules cover in full.
+    fn is_early(&self, target: &str) -> bool {
+        target.strip_prefix("php:").map_or(false, |v| crate::detect::ver_cmp(v, &self.full_through) == std::cmp::Ordering::Greater)
+    }
+
+    fn targets(&self, kind: Kind) -> Vec<String> {
+        if kind == Kind::Python { PY_TARGETS.iter().map(|s| s.to_string()).collect() } else { self.php_targets.clone() }
+    }
+
+    /// "PHP 8.3, 8.4 and 8.5" (+ " (8.6: early results)") for copy about the scan results.
+    fn versions_text(&self, kind: Kind) -> String {
+        let ts = self.targets(kind);
+        let vs: Vec<&str> = ts.iter().map(|t| t.split_once(':').map(|x| x.1).unwrap_or(t)).collect();
+        let list = match vs.len() {
+            0 => String::new(),
+            1 => vs[0].to_string(),
+            n => format!("{} and {}", vs[..n - 1].join(", "), vs[n - 1]),
+        };
+        let early: Vec<&str> = ts.iter().filter(|t| self.is_early(t)).map(|t| &t[4..]).collect();
+        let note = if early.is_empty() { String::new() } else { format!(" ({}: early results)", early.join(", ")) };
+        format!("{} {list}{note}", kind.runtime())
+    }
+
+    /// "31 December 2026"
+    fn eol_long(&self) -> String {
+        chrono::NaiveDate::parse_from_str(&self.eol.date, "%Y-%m-%d").map(|d| d.format("%-d %B %Y").to_string()).unwrap_or_else(|_| self.eol.date.clone())
+    }
+    fn eol_short(&self) -> String {
+        chrono::NaiveDate::parse_from_str(&self.eol.date, "%Y-%m-%d").map(|d| d.format("%-d %b %Y").to_string()).unwrap_or_else(|_| self.eol.date.clone())
+    }
+}
+
+/// The oldest PHP 8.x branch whose security support has not ended on `today` (YYYY-MM-DD),
+/// from a php-versions.json document.
+fn eol_from_versions(json: &str, today: &str) -> Option<Eol> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut best: Option<Eol> = None;
+    for b in v["branches"].as_array()? {
+        let (Some(branch), Some(until)) = (b["branch"].as_str(), b["security_support_until"].as_str()) else { continue };
+        if !branch.starts_with("8.") || iso_date(until).is_empty() || until < today {
+            continue;
+        }
+        if best.as_ref().map_or(true, |e| crate::detect::ver_cmp(branch, &e.branch) == std::cmp::Ordering::Less) {
+            best = Some(Eol { branch: branch.to_string(), date: until[..10].to_string() });
+        }
+    }
+    best
+}
+
+/// A verdict chip for one target; `early` softens a clean result, `None` = not checked yet.
+fn chip_for(v: Option<&str>, early: bool) -> String {
+    match v {
+        None => "<span class=\"chip unk\">Not checked yet</span>".to_string(),
+        Some("compatible") if early => "<span class=\"chip ok\">✅ No known problems yet</span>".to_string(),
+        Some(v) => chip(v),
+    }
+}
+
+/// "php:8.4" -> "PHP 8.4", "python:3.13" -> "Python 3.13".
+fn target_label(t: &str) -> String {
+    match t.split_once(':') {
+        Some(("python", v)) => format!("Python {v}"),
+        Some((_, v)) => format!("PHP {v}"),
+        None => t.to_string(),
     }
 }
 
@@ -169,6 +297,7 @@ const LIB_PAGE_LINKS: usize = 1500;
 
 /// A slug that is safe to use as a single path segment.
 fn valid_slug(s: &str) -> bool {
+    // Same rule for PyPI names, which are PEP 503 normalised (lower case, `-`) on export.
     !s.is_empty() && s.len() <= 200 && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
@@ -183,6 +312,19 @@ struct Pkg {
     components: Vec<(String, Option<String>, String, String, i64)>, // name, version, path, detection, vulns
     requirements: Vec<(String, String, i64)>,
     history: Vec<(String, String)>, // version, verdict on main target
+    /// Popularity rank in the package list (PyPI), lower is more popular.
+    rank: Option<i64>,
+    /// Ecosystem metadata from the export (PyPI: requires_python, python_classifiers, summary).
+    meta: serde_json::Value,
+}
+
+impl Pkg {
+    fn main(&self) -> Option<&Target> {
+        self.targets.get(self.kind.main_target())
+    }
+    fn main_verdict(&self) -> &str {
+        self.main().map(|t| t.verdict.as_str()).unwrap_or("unknown")
+    }
 }
 
 fn verdict_word(v: &str) -> &'static str {
@@ -233,10 +375,11 @@ fn page(title: &str, desc: &str, canonical: &str, noindex: bool, jsonld: &str, b
 <title>{t}</title><meta name=\"description\" content=\"{d}\"><link rel=\"canonical\" href=\"{c}\">{robots}\
 <meta property=\"og:title\" content=\"{t}\"><meta property=\"og:description\" content=\"{d}\"><meta property=\"og:type\" content=\"website\">\
 <style>{css}</style>{jsonld}</head><body><div class=\"wrap\">\
-<header class=\"top\"><a class=\"brand\" href=\"/\">Leap<span>Check</span></a><nav class=\"small\"><a href=\"/plugins/\">Plugins</a> · <a href=\"/themes/\">Themes</a> · <a href=\"/libraries/\">Libraries</a> · <a href=\"/guides/\">Guides</a> · <a href=\"/about/how-we-scan/\">How we scan</a> · <a href=\"https://github.com/infinityman11/leapcheck\">Open source</a></nav></header>\
+<header class=\"top\"><a class=\"brand\" href=\"/\">Leap<span>Check</span></a><nav class=\"small\"><a href=\"/plugins/\">Plugins</a> · <a href=\"/themes/\">Themes</a> · <a href=\"/python/\">Python</a> · <a href=\"/libraries/\">Libraries</a> · <a href=\"/guides/\">Guides</a> · <a href=\"/about/how-we-scan/\">How we scan</a> · <a href=\"https://github.com/infinityman11/leapcheck\">Open source</a></nav></header>\
 {body}\
-<footer>LeapCheck checks public plugin and theme code for PHP version compatibility with open-source static analysis. Results are automated and are not a guarantee. \
-LeapCheck is not affiliated with WordPress, the WordPress Foundation or any plugin or theme author; names are trademarks of their owners. \
+<footer>LeapCheck checks public plugin, theme and Python package code for PHP and Python version compatibility with open-source static analysis. Results are automated and are not a guarantee. \
+LeapCheck is not affiliated with WordPress, the WordPress Foundation, the Python Software Foundation or any plugin, theme or package author; names are trademarks of their owners. \
+PHP is a trademark of The PHP Group. Python is a trademark of the Python Software Foundation. \
 <a href=\"/about/how-we-scan/\">Methodology and limits</a> · <a href=\"/privacy/\">Privacy</a> · <a href=\"https://github.com/infinityman11/leapcheck/issues/new?title=Wrong%20result\">Report a wrong result</a></footer>\
 </div></body></html>",
         t = esc(title), d = esc(desc), c = esc(canonical), css = CSS,
@@ -275,7 +418,7 @@ fn load_kind(out: &Path, kind: Kind, pkgs: &mut Vec<Pkg>) -> Result<()> {
             }
         }
         let Some(doc) = docs.last().cloned() else { continue };
-        let history = docs.iter().map(|d| (d["version"].as_str().unwrap_or("").to_string(), d["targets"][MAIN_TARGET]["verdict"].as_str().unwrap_or("unknown").to_string())).collect();
+        let history = docs.iter().map(|d| (d["version"].as_str().unwrap_or("").to_string(), d["targets"][kind.main_target()]["verdict"].as_str().unwrap_or("unknown").to_string())).collect();
         let mut targets = BTreeMap::new();
         if let Some(ts) = doc["targets"].as_object() {
             for (t, v) in ts {
@@ -302,6 +445,8 @@ fn load_kind(out: &Path, kind: Kind, pkgs: &mut Vec<Pkg>) -> Result<()> {
             installs: doc["active_installs"].as_i64(),
             version: doc["version"].as_str().unwrap_or("").to_string(),
             scanned_at: doc["scanned_at"].as_str().unwrap_or("").to_string(),
+            rank: doc["metadata"]["rank"].as_i64(),
+            meta: doc["metadata"].clone(),
             kind, slug, targets, components, requirements, history,
         });
     }
@@ -310,77 +455,158 @@ fn load_kind(out: &Path, kind: Kind, pkgs: &mut Vec<Pkg>) -> Result<()> {
 
 /// Whether a package page may be indexed: the gate must allow its verdict, and the page must carry
 /// something of its own (findings, libraries, requirements, history) or be for a popular package.
+/// A package in the PyPI list (it carries a popularity rank) counts as popular.
 fn pkg_indexable(p: &Pkg, mode: IndexMode) -> bool {
-    let main = p.targets.get(MAIN_TARGET);
-    let verdict = main.map(|t| t.verdict.as_str()).unwrap_or("unknown");
+    let main = p.main();
+    let verdict = p.main_verdict();
     let has_unique = main.map_or(false, |t| !t.findings.is_empty()) || !p.components.is_empty() || !p.requirements.is_empty() || p.history.len() >= 2;
-    mode.allows(verdict) && (has_unique || p.installs.unwrap_or(0) >= 10_000)
+    mode.allows(verdict) && (has_unique || p.installs.unwrap_or(0) >= 10_000 || p.rank.is_some())
 }
 
 /// `lib_urls` maps a library name to its entry on the paginated library index.
+#[cfg(test)]
 fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTreeMap<String, String>) -> (String, bool) {
+    pkg_page_with(p, fixes, base, mode, lib_urls, &BTreeSet::new(), &[], &Site::default())
+}
+
+/// Guide links for a result page (docs/marketing/seo-site-spec.md §4): at most 3, most relevant
+/// first, only guides that exist. Returns (slug, anchor text).
+fn learn_more(p: &Pkg, guides: &BTreeSet<String>) -> Vec<(&'static str, &'static str)> {
+    let mut want: Vec<(&'static str, &'static str)> = vec![];
+    let verdict = p.main_verdict();
+    let findings: Vec<&(String, String, String, String, String, i64, Option<String>)> = p.main().map(|t| t.findings.iter().filter(|f| f.1 != "info").collect()).unwrap_or_default();
+    if p.kind == Kind::Python {
+        let rules: Vec<&str> = findings.iter().map(|f| f.0.as_str()).collect();
+        if rules.iter().any(|r| r.starts_with("python.removed.distutils")) {
+            want.push(("distutils-removed-python-3-12", "distutils was removed in Python 3.12: what to use"));
+        }
+        if rules.iter().any(|r| r.starts_with("python.removed.") && !r.starts_with("python.removed.distutils")) {
+            want.push(("python-3-13-removed-modules", "Modules removed in Python 3.13 and their replacements"));
+        }
+        if verdict != "compatible" || want.is_empty() {
+            want.push(("python-3-13-package-compatibility", "How to check your packages before upgrading to Python 3.13"));
+        }
+    } else {
+        let has = |prefixes: &[&str]| findings.iter().any(|f| prefixes.iter().any(|x| f.0.starts_with(x)));
+        if has(&["PHPCompatibility.FunctionDeclarations.RemovedImplicitlyNullableParam"]) {
+            want.push(("wordpress-php-8-4-errors", "PHP 8.4 \"implicitly nullable\" messages explained"));
+        }
+        if has(&["PHPCompatibility.Constants.RemovedConstants", "PHPCompatibility.ParameterValues.RemovedTriggerErrorLevel"]) {
+            want.push(("wordpress-php-8-4-errors", "What PHP 8.4 error messages mean"));
+        }
+        if has(&["PHPCompatibility.Extensions.RemovedExtensions"]) || p.requirements.iter().any(|r| matches!(r.0.as_str(), "imap" | "pspell" | "oci8")) {
+            want.push(("php-8-4-changes-wordpress", "Extensions PHP 8.4 moved out of the standard build"));
+        }
+        if has(&["PHPCompatibility.FunctionUse.RemovedFunctions", "PHPCompatibility.Syntax.RemovedCurlyBraceArrayAccess", "PHPCompatibility.LanguageConstructs.", "PHPCompatibility.TypeCasts.RemovedTypeCasts", "PHPCompatibility.ControlStructures.RemovedTerminatingCaseWithSemicolon"]) {
+            want.push(("php-8-4-changes-wordpress", "What changed in PHP 8.3, 8.4 and 8.5"));
+        }
+        if findings.iter().any(|f| f.6.is_some()) || !p.components.is_empty() {
+            want.push(("hidden-libraries-php-upgrades", "Why bundled libraries block PHP upgrades"));
+        }
+        if verdict == "breaks" {
+            want.push(("php-8-4-wordpress-plugins-not-compatible", "What to do when a plugin isn't ready"));
+        }
+        if verdict == "issues" && want.is_empty() {
+            want.push(("wordpress-php-8-4-errors", "Deprecated vs fatal: what the warnings mean"));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    want.into_iter().filter(|(g, _)| guides.contains(*g) && seen.insert(*g)).take(3).collect()
+}
+
+/// `guides` holds the slugs of existing guides; `related` the "Also bundles" block (§5).
+#[allow(clippy::too_many_arguments)]
+fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTreeMap<String, String>, guides: &BTreeSet<String>, related: &[(String, Vec<&Pkg>)], site: &Site) -> (String, bool) {
     let kind = p.kind;
+    let py = kind == Kind::Python;
     let noun = kind.noun();
-    let main = p.targets.get(MAIN_TARGET);
+    let main = p.main();
     let (verdict, e, w) = main.map(|t| (t.verdict.as_str(), t.errors, t.warnings)).unwrap_or(("unknown", 0, 0));
+    let rt = target_label(kind.main_target()); // "PHP 8.4" / "Python 3.13"
+    let main_early = site.is_early(kind.main_target());
     let date = p.scanned_at.get(..10).unwrap_or("");
     let name = &p.display;
     let short = short_name(name);
     // Short subject for <title>, og:title, JSON-LD names and the meta description.
     let short_subject = match kind {
-        Kind::Plugin => short.clone(),
         Kind::Theme => format!("{short} theme"),
+        _ => short.clone(),
     };
-    // Full name in the H1 and body: "{name}" for plugins, "the {name} theme" for themes.
+    // Full name in the H1 and body: "{name}" for plugins and packages, "the {name} theme" for themes.
     let the_subject = match kind {
-        Kind::Plugin => name.clone(),
         Kind::Theme => format!("the {name} theme"),
+        _ => name.clone(),
     };
     let es = if e == 1 { "1 error".to_string() } else { format!("{e} errors") };
     let ws = if w == 1 { "1 warning".to_string() } else { format!("{w} warnings") };
     // The question, then a short answer when it still fits in TITLE_MAX characters.
     let (question, answer) = match verdict {
-        "compatible" => (format!("Is {short_subject} compatible with PHP 8.4?"), format!(" Yes, v{}", p.version)),
-        "issues" => (format!("Is {short_subject} compatible with PHP 8.4?"), format!(" Runs, {ws}")),
-        "breaks" => (format!("Is {short_subject} compatible with PHP 8.4?"), format!(" {es} found")),
-        _ => (format!("{short_subject} PHP 8.4 compatibility"), ": not scannable".to_string()),
+        "compatible" if main_early => (format!("Is {short_subject} compatible with {rt}?"), " No known problems yet".to_string()),
+        "compatible" => (format!("Is {short_subject} compatible with {rt}?"), format!(" Yes, v{}", p.version)),
+        "issues" => (format!("Is {short_subject} compatible with {rt}?"), format!(" Runs, {ws}")),
+        "breaks" => (format!("Is {short_subject} compatible with {rt}?"), format!(" {es} found")),
+        _ => (format!("{short_subject} {rt} compatibility"), ": not scannable".to_string()),
     };
     let full = format!("{question}{answer}");
     let title = if full.chars().count() <= TITLE_MAX { branded(&full) } else { question };
     let plain = match verdict {
+        "compatible" if main_early => "no known problems yet (early results)",
         "compatible" => "no problems found",
         "issues" => "runs, with deprecation warnings",
         "breaks" => "errors found that can stop it working",
         _ => "could not be fully scanned",
     };
-    let desc = format!("{short_subject} {} on PHP 8.4: {plain}. {es}, {ws} from a static scan on {date}. See files, lines and fixes, plus PHP 8.3 and 8.5.", p.version);
+    let others = site.targets(kind).iter().filter(|t| t.as_str() != kind.main_target()).map(|t| t.split_once(':').map(|x| x.1).unwrap_or(t).to_string()).collect::<Vec<_>>().join(" and ");
+    let desc = format!("{short_subject} {} on {rt}: {plain}. {es}, {ws} from a static scan on {date}. See files, lines and fixes, plus {} {others}.", p.version, kind.runtime());
     let index = pkg_indexable(p, mode);
     let canonical = format!("{base}/{}/{}/", kind.dir(), p.slug);
 
     let mut b = String::new();
     let _ = write!(b, "<p class=\"small\"><a href=\"/\">Home</a> › <a href=\"/{}/\">{}</a> › {}</p>", kind.dir(), kind.plural_title(), esc(name));
-    let _ = write!(b, "<h1>Is {} compatible with PHP 8.4?</h1>", esc(&the_subject));
+    let _ = write!(b, "<h1>Is {} compatible with {rt}?</h1>", esc(&the_subject));
     let answer = match verdict {
-        "compatible" => format!("Version {} of {} showed no PHP 8.4 compatibility problems in our static scan of {date}.", esc(&p.version), esc(&the_subject)),
+        "compatible" => format!("Version {} of {} showed no {rt} compatibility problems in our static scan of {date}.", esc(&p.version), esc(&the_subject)),
         "unknown" => format!("Version {} of {} contains code we could not scan (for example encoded files), so we can't give a verdict.", esc(&p.version), esc(&the_subject)),
-        _ => format!("Version {} of {} has {es} and {ws} on PHP 8.4 in our static scan of {date}.", esc(&p.version), esc(&the_subject)),
+        _ => format!("Version {} of {} has {es} and {ws} on {rt} in our static scan of {date}.", esc(&p.version), esc(&the_subject)),
     };
     let _ = write!(b, "<p class=\"lead\">{answer}</p><div class=\"card\"><div class=\"chips\">");
-    for t in TARGETS {
-        let v = p.targets.get(t).map(|x| x.verdict.as_str()).unwrap_or("unknown");
-        let _ = write!(b, "<div class=\"chipbox\"><b>PHP {}</b>{}</div>", &t[4..], chip(v));
+    let mut early_shown = false;
+    for t in site.targets(kind) {
+        let early = site.is_early(&t);
+        early_shown |= early && p.targets.contains_key(&t);
+        let label = if early { format!("{} (early results)", target_label(&t)) } else { target_label(&t) };
+        let _ = write!(b, "<div class=\"chipbox\"><b>{label}</b>{}</div>", chip_for(p.targets.get(&t).map(|x| x.verdict.as_str()), early));
     }
-    let _ = write!(b, "</div><p class=\"small\">Version scanned: {} · Scanned: {date} · <a href=\"/v1/{}/{}/{}.json\">Raw data (JSON)</a> · This is an automated static scan, not a guarantee. <a href=\"/about/how-we-scan/\">How we scan</a></p></div>",
-        esc(&p.version), kind.eco(), esc(&p.slug), esc(&p.version));
+    let _ = write!(b, "</div><p class=\"small\">Version scanned: {} · Scanned: {date} · <a href=\"/v1/{}/{}/{}.json\">Raw data (JSON)</a> · This is an automated static scan, not a guarantee. <a href=\"/about/how-we-scan/\">How we scan</a></p>{}</div>",
+        esc(&p.version), kind.eco(), esc(&p.slug), esc(&p.version),
+        if early_shown { format!("<p class=\"small\"><b>Early results</b> for PHP versions newer than {}: the open-source rules for these versions may still be incomplete, so “no known problems yet” is not a clean bill of health.</p>", esc(&site.full_through)) } else { String::new() });
 
     // What this means
-    let meaning = match verdict {
-        "compatible" => "We found no code in this version that is known to break or be deprecated on PHP 8.4. Still test your whole site on a staging copy before upgrading.".to_string(),
-        "issues" => format!("The {noun} should keep running on PHP 8.4, but it uses features PHP has deprecated. Deprecations don't stop your site today; they can become errors in a later PHP version, and they may fill your error log."),
-        "breaks" => "This version uses code that newer PHP versions removed or changed. Depending on which feature is used, a page or the whole site can stop with an error after upgrading. Check the findings below, especially any inside bundled libraries.".to_string(),
-        _ => format!("Part of this {noun}'s code is encoded or otherwise unreadable to our scanner, so we can't tell. Ask the {noun}'s author whether it supports PHP 8.4."),
+    let meaning = match (verdict, py) {
+        ("compatible", false) => "We found no code in this version that is known to break or be deprecated on PHP 8.4. Still test your whole site on a staging copy before upgrading.".to_string(),
+        ("issues", false) => format!("The {noun} should keep running on PHP 8.4, but it uses features PHP has deprecated. Deprecations don't stop your site today; they can become errors in a later PHP version, and they may fill your error log."),
+        ("breaks", false) => "This version uses code that newer PHP versions removed or changed. Depending on which feature is used, a page or the whole site can stop with an error after upgrading. Check the findings below, especially any inside bundled libraries.".to_string(),
+        (_, false) => format!("Part of this {noun}'s code is encoded or otherwise unreadable to our scanner, so we can't tell. Ask the {noun}'s author whether it supports PHP 8.4."),
+        ("compatible", true) => format!("We found no use of standard-library modules or functions that {rt} removed or deprecated in this version. Still run your own tests on {rt} before upgrading."),
+        ("issues", true) => format!("The package should keep working on {rt}, but it uses standard-library features that are deprecated. They print DeprecationWarning today and can be removed in a later Python version."),
+        ("breaks", true) => format!("This version imports or calls standard-library code that {rt} removed, or its metadata excludes {rt}. Code that uses it fails with ImportError or AttributeError. Check the findings below for the file and line."),
+        (_, true) => "We could not read this package's code, so we can't tell.".to_string(),
     };
     let _ = write!(b, "<h2>What this means for you</h2><p>{meaning}</p>");
+    if py {
+        let rp = p.meta["requires_python"].as_str().filter(|s| !s.is_empty());
+        let cls: Vec<&str> = p.meta["python_classifiers"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        if rp.is_some() || !cls.is_empty() {
+            let _ = write!(b, "<h2>What the package declares</h2><ul>");
+            if let Some(rp) = rp {
+                let _ = write!(b, "<li>Requires-Python: <code>{}</code></li>", esc(rp));
+            }
+            if !cls.is_empty() {
+                let _ = write!(b, "<li>Python versions in its classifiers: {}</li>", esc(&cls.join(", ")));
+            }
+            let _ = write!(b, "</ul><p class=\"small\">Declared by the authors in the package metadata. A missing classifier does not mean the package fails; it may just not be listed yet.</p>");
+        }
+    }
 
     // Findings grouped by rule
     if let Some(t) = main {
@@ -391,7 +617,7 @@ fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTre
             }
             let mut gs: Vec<_> = groups.into_iter().collect();
             gs.sort_by_key(|(_, v)| (match v[0].1.as_str() { "error" => 0, "warning" => 1, _ => 2 }, std::cmp::Reverse(v.len())));
-            let _ = write!(b, "<h2>What we found (PHP 8.4)</h2><div class=\"scroll\"><table><tr><th>Severity</th><th>Problem</th><th>Where</th></tr>");
+            let _ = write!(b, "<h2>What we found ({rt})</h2><div class=\"scroll\"><table><tr><th>Severity</th><th>Problem</th><th>Where</th></tr>");
             for (rule, items) in gs.iter().take(MAX_ROWS) {
                 let f = items[0];
                 let fx = fix_for(fixes, rule);
@@ -410,11 +636,23 @@ fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTre
             }
         }
     }
+    let learn = learn_more(p, guides);
+    if !learn.is_empty() {
+        let _ = write!(b, "<h2>Learn more</h2><ul>");
+        for (g, text) in learn {
+            let _ = write!(b, "<li><a href=\"/guides/{g}/\">{}</a></li>", esc(text));
+        }
+        let _ = write!(b, "</ul>");
+    }
     if !p.components.is_empty() {
-        let _ = write!(b, "<h2>Hidden libraries bundled inside</h2><p>{} often ship their own copies of other libraries. Old copies are a common reason sites break during PHP upgrades.</p><div class=\"scroll\"><table><tr><th>Library</th><th>Version</th><th>Location</th><th>Known vulnerabilities</th></tr>", kind.plural_title());
+        let intro = if py { "Some packages ship their own copies of other projects (vendoring). Old copies can carry code that newer Python removed.".to_string() } else { format!("{} often ship their own copies of other libraries. Old copies are a common reason sites break during PHP upgrades.", kind.plural_title()) };
+        let _ = write!(b, "<h2>Hidden libraries bundled inside</h2><p>{intro}</p><div class=\"scroll\"><table><tr><th>Library</th><th>Version</th><th>Location</th><th>Known vulnerabilities</th></tr>");
         for (n, v, path, det, vul) in &p.components {
-            let href = lib_urls.get(n).cloned().unwrap_or_else(|| format!("/libraries/#{}", lib_anchor(n)));
-            let _ = write!(b, "<tr><td><a href=\"{}\">{}</a></td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>", esc(&href), esc(n), esc(v.as_deref().unwrap_or("unknown")), esc(path),
+            let lib = if py { esc(n) } else {
+                let href = lib_urls.get(n).cloned().unwrap_or_else(|| format!("/libraries/#{}", lib_anchor(n)));
+                format!("<a href=\"{}\">{}</a>", esc(&href), esc(n))
+            };
+            let _ = write!(b, "<tr><td>{lib}</td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>", esc(v.as_deref().unwrap_or("unknown")), esc(path),
                 if *vul > 0 { format!("{vul} (per <a href=\"https://github.com/RetireJS/retire.js\">RetireJS</a> data)") } else if det == "retirejs" { "None known".into() } else { "—".into() });
         }
         let _ = write!(b, "</table></div>");
@@ -427,23 +665,39 @@ fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTre
         let _ = write!(b, "</ul><p class=\"small\">Make sure your host has these enabled on the new PHP version.</p>");
     }
     if p.history.len() >= 2 {
-        let _ = write!(b, "<h2>Version history (PHP 8.4)</h2><ul>");
+        let _ = write!(b, "<h2>Version history ({rt})</h2><ul>");
         for (v, verdict) in p.history.iter().rev() {
             let _ = write!(b, "<li>Version {} {}</li>", esc(v), chip(verdict));
         }
         let _ = write!(b, "</ul>");
     }
-    let update = match kind {
-        Kind::Plugin => format!("Update {} to its newest version, then check again.", esc(name)),
-        Kind::Theme => format!("Update the {} theme to its newest version, then check again.", esc(name)),
-    };
-    let _ = write!(b, "<h2>What to do next</h2><ol><li>{update}</li><li>Test the upgrade on a staging copy of your site first.</li><li>If problems remain, ask the author in the {noun}'s <a href=\"https://wordpress.org/support/{noun}/{}/\">support forum</a>.</li></ol>\
+    if !related.is_empty() {
+        let _ = write!(b, "<h2>Related</h2>");
+        for (lib, items) in related {
+            let _ = write!(b, "<h3>Also bundles {}</h3><ul>", esc(lib));
+            for r in items {
+                let _ = write!(b, "<li><a href=\"/{}/{}/\">{}</a> {}</li>", r.kind.dir(), esc(&r.slug), esc(&r.display), chip(r.main_verdict()));
+            }
+            let _ = write!(b, "</ul>");
+        }
+    }
+    if py {
+        let _ = write!(b, "<h2>What to do next</h2><ol><li>Update {} to its newest version (<code>pip install -U {}</code>), then check again.</li><li>Run your test suite on {rt} before switching production.</li><li>If problems remain, check the project's changelog and issue tracker, linked from its <a href=\"https://pypi.org/project/{}/\">PyPI page</a>.</li></ol>",
+            esc(name), esc(&p.slug), esc(&p.slug));
+    } else {
+        let update = match kind {
+            Kind::Theme => format!("Update the {} theme to its newest version, then check again.", esc(name)),
+            _ => format!("Update {} to its newest version, then check again.", esc(name)),
+        };
+        let _ = write!(b, "<h2>What to do next</h2><ol><li>{update}</li><li>Test the upgrade on a staging copy of your site first.</li><li>If problems remain, ask the author in the {noun}'s <a href=\"https://wordpress.org/support/{noun}/{}/\">support forum</a>.</li></ol>\
 <div class=\"card\"><b>Check your whole site in seconds.</b> The free LeapCheck plugin checks every plugin and theme you have installed against PHP 8.3, 8.4 and 8.5. <p><a class=\"cta\" href=\"/get/\">Get the free plugin</a></p></div>",
-        esc(&p.slug));
+            esc(&p.slug));
+    }
     let _ = write!(b, "<p class=\"small\">Not affiliated with the author of {}. Results are generated automatically from the public code of version {}. Last updated {date}.</p>", esc(&the_subject), esc(&p.version));
 
-    let mut app = serde_json::json!({"@type": "SoftwareApplication", "name": short, "softwareVersion": p.version, "applicationCategory": "WebApplication",
-        "url": format!("https://wordpress.org/{}/{}/", kind.dir(), p.slug)});
+    let home_url = if py { format!("https://pypi.org/project/{}/", p.slug) } else { format!("https://wordpress.org/{}/{}/", kind.dir(), p.slug) };
+    let mut app = serde_json::json!({"@type": "SoftwareApplication", "name": short, "softwareVersion": p.version,
+        "applicationCategory": if py { "DeveloperApplication" } else { "WebApplication" }, "url": home_url});
     if short != *name {
         app["alternateName"] = serde_json::json!(name);
     }
@@ -484,35 +738,43 @@ fn pager(n: usize, pages: usize, url: &dyn Fn(usize) -> String) -> String {
 /// Directory pages for one kind: `{dir}/index.html` lists the top DIR_PAGE_SIZE packages by
 /// active installs (`pkgs` must already be sorted), `{dir}/page/{n}/index.html` the rest.
 /// Returns (file path, site path, html) per page.
+#[cfg(test)]
 fn directory_pages(pkgs: &[&Pkg], kind: Kind, base: &str, mode: IndexMode) -> Vec<(String, String, String)> {
+    directory_pages_with(pkgs, kind, base, mode, &Site::default())
+}
+
+fn directory_pages_with(pkgs: &[&Pkg], kind: Kind, base: &str, mode: IndexMode, site: &Site) -> Vec<(String, String, String)> {
     let total = pkgs.len();
     let pages = total.div_ceil(DIR_PAGE_SIZE).max(1);
     let url = |n: usize| if n == 1 { format!("/{}/", kind.dir()) } else { format!("/{}/page/{n}/", kind.dir()) };
+    let against = site.versions_text(kind);
     let (title, desc) = match kind {
-        Kind::Plugin => ("WordPress plugin PHP 8.4 compatibility results", "Which WordPress plugins work on PHP 8.3, 8.4 and 8.5? Automated static scans of public plugin code, with files, lines and fixes."),
-        Kind::Theme => ("WordPress theme PHP 8.4 compatibility results", "Which WordPress themes work on PHP 8.3, 8.4 and 8.5? Automated static scans of public theme code, with files, lines and fixes."),
+        Kind::Plugin => ("WordPress plugin PHP 8.4 compatibility results", format!("Which WordPress plugins work on {against}? Automated static scans of public plugin code, with files, lines and fixes.")),
+        Kind::Theme => ("WordPress theme PHP 8.4 compatibility results", format!("Which WordPress themes work on {against}? Automated static scans of public theme code, with files, lines and fixes.")),
+        Kind::Python => ("Python package compatibility: Python 3.13 results", format!("Which popular PyPI packages work on {against}? Automated static scans for removed and deprecated standard-library code, with files and lines.")),
     };
+    let desc = desc.as_str();
     let mut out = vec![];
     for n in 1..=pages {
         let chunk = &pkgs[((n - 1) * DIR_PAGE_SIZE).min(total)..(n * DIR_PAGE_SIZE).min(total)];
         let mut rows = String::new();
         for p in chunk {
-            let v = p.targets.get(MAIN_TARGET).map(|t| t.verdict.as_str()).unwrap_or("unknown");
+            let v = p.main_verdict();
             let _ = write!(rows, "<tr><td><a href=\"/{}/{}/\">{}</a></td><td>{}</td><td>{}</td></tr>", kind.dir(), esc(&p.slug), esc(&p.display), esc(&p.version), chip(v));
         }
         let mut b = String::new();
         if n > 1 {
             let _ = write!(b, "<p class=\"small\"><a href=\"/\">Home</a> › <a href=\"/{}/\">{}</a> › Page {n}</p>", kind.dir(), kind.plural_title());
         }
-        let _ = write!(b, "<h1>{} PHP compatibility results{}</h1><p class=\"lead\">{total} {}s checked against PHP 8.3, 8.4 and 8.5. More are added every night.</p>",
-            kind.title(), if n > 1 { format!(", page {n}") } else { String::new() }, kind.noun());
+        let _ = write!(b, "<h1>{} {} compatibility results{}</h1><p class=\"lead\">{total} {}s checked against {against}. More are added every night.</p>",
+            if kind == Kind::Python { "Python package" } else { kind.title() }, kind.runtime(), if n > 1 { format!(", page {n}") } else { String::new() }, kind.noun());
         if total == 0 {
             let _ = write!(b, "<p>No {}s scanned yet.</p>", kind.noun());
         } else {
             if pages > 1 {
-                let _ = write!(b, "<p class=\"small\">Sorted by active installs. Showing {}–{} of {total}.</p>", (n - 1) * DIR_PAGE_SIZE + 1, (n - 1) * DIR_PAGE_SIZE + chunk.len());
+                let _ = write!(b, "<p class=\"small\">Sorted by {}. Showing {}–{} of {total}.</p>", if kind == Kind::Python { "PyPI downloads rank" } else { "active installs" }, (n - 1) * DIR_PAGE_SIZE + 1, (n - 1) * DIR_PAGE_SIZE + chunk.len());
             }
-            let _ = write!(b, "<div class=\"scroll\"><table><tr><th>{}</th><th>Version</th><th>PHP 8.4</th></tr>{rows}</table></div>", kind.title());
+            let _ = write!(b, "<div class=\"scroll\"><table><tr><th>{}</th><th>Version</th><th>{}</th></tr>{rows}</table></div>", kind.title(), target_label(kind.main_target()));
         }
         b.push_str(&pager(n, pages, &url));
         let t = if n > 1 { branded(&format!("{title}, page {n}")) } else { branded(title) };
@@ -721,6 +983,17 @@ struct Guide {
     h1: String,
     updated: String,
     body: String,
+    /// "php" (default) or "python": picks the call-to-action and the guides-index group.
+    topic: String,
+}
+
+/// Topic from front matter `topic:`, else inferred from the slug (python-*, *distutils*).
+fn guide_topic(slug: &str, front: Option<&str>) -> String {
+    match front.map(|t| t.trim().to_ascii_lowercase()) {
+        Some(t) if t == "python" || t == "php" => t,
+        _ if slug.starts_with("python-") || slug.contains("distutils") => "python".into(),
+        _ => "php".into(),
+    }
 }
 
 /// Parse "---\nkey: value\n---\nmarkdown". Values may be wrapped in single or double quotes.
@@ -757,6 +1030,7 @@ fn parse_guide(slug: &str, src: &str) -> Option<Guide> {
         h1: meta.get("h1").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| title.clone()),
         description: meta.get("description").cloned().unwrap_or_default(),
         updated: meta.get("updated").cloned().unwrap_or_default(),
+        topic: guide_topic(slug, meta.get("topic").map(|s| s.as_str())),
         title,
         body: body.join("\n"),
     })
@@ -793,7 +1067,8 @@ fn iso_date(s: &str) -> String {
     if ok { d.to_string() } else { String::new() }
 }
 
-fn guide_page(g: &Guide, base: &str) -> String {
+/// `python_live`: the /python/ directory has packages, so Python guides can link to it.
+fn guide_page(g: &Guide, base: &str, python_live: bool) -> String {
     let canonical = format!("{base}/guides/{}/", g.slug);
     let mut b = String::new();
     let _ = write!(b, "<p class=\"small\"><a href=\"/\">Home</a> › <a href=\"/guides/\">Guides</a> › {}</p><article class=\"guide\"><h1>{}</h1>", esc(&g.h1), esc(&g.h1));
@@ -801,7 +1076,15 @@ fn guide_page(g: &Guide, base: &str) -> String {
         let _ = write!(b, "<p class=\"small\">Last updated {}</p>", esc(&g.updated));
     }
     b.push_str(&markdown(&g.body));
-    b.push_str("</article><div class=\"card\"><b>Check your whole site at once.</b> The free LeapCheck plugin checks every plugin and theme you have installed against PHP 8.3, 8.4 and 8.5. <p><a class=\"cta\" href=\"/get/\">Get the free plugin</a></p></div>");
+    b.push_str("</article>");
+    if g.topic == "python" {
+        // Never point Python readers at the WordPress plugin; no card until the directory exists.
+        if python_live {
+            b.push_str("<div class=\"card\"><b>Look up a package's Python 3.13 results.</b> Popular PyPI packages checked against Python 3.12, 3.13 and 3.14, with the file and line of every removed module or function. <p><a class=\"cta\" href=\"/python/\">Browse Python packages</a></p></div>");
+        }
+    } else {
+        b.push_str("<div class=\"card\"><b>Check your whole site at once.</b> The free LeapCheck plugin checks every plugin and theme you have installed against PHP 8.3, 8.4 and 8.5. <p><a class=\"cta\" href=\"/get/\">Get the free plugin</a></p></div>");
+    }
     let mut article = serde_json::json!({"@type": "Article", "headline": g.h1, "description": g.description, "url": canonical,
         "publisher": {"@type": "Organization", "name": "LeapCheck"}});
     let d = iso_date(&g.updated);
@@ -818,9 +1101,11 @@ fn guide_page(g: &Guide, base: &str) -> String {
     page(&g.title, &g.description, &canonical, false, &jsonld, &b)
 }
 
-/// The guide about PHP 8.2 reaching end of life, if the editors have written one.
-fn eol_guide(gs: &[Guide]) -> Option<&Guide> {
-    gs.iter().find(|g| (g.slug.contains("8-2") || g.slug.contains("82")) && (g.slug.contains("end-of-life") || g.slug.contains("eol")))
+/// The guide about `branch` (e.g. "8.2") reaching end of life, if the editors have written one.
+fn eol_guide<'a>(gs: &'a [Guide], branch: &str) -> Option<&'a Guide> {
+    let dashed = branch.replace('.', "-");
+    let joined = branch.replace('.', "");
+    gs.iter().find(|g| (g.slug.contains(&dashed) || g.slug.contains(&joined)) && (g.slug.contains("end-of-life") || g.slug.contains("eol")))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -864,7 +1149,7 @@ fn paginate_by_weight(weights: &[usize], budget: usize, max_items: usize) -> Vec
 /// The library index, paginated by size: `libraries/index.html` holds the most widely bundled
 /// libraries, `libraries/page/{n}/index.html` the rest. Returns the pages as (file path, site path,
 /// html), whether they are indexable, and each library's URL (page + anchor) for package pages.
-fn library_pages(pkgs: &[Pkg], base: &str) -> (Vec<(String, String, String)>, bool, BTreeMap<String, String>) {
+fn library_pages(pkgs: &[&Pkg], base: &str) -> (Vec<(String, String, String)>, bool, BTreeMap<String, String>) {
     let mut libs: BTreeMap<String, BTreeMap<String, LibVersion>> = BTreeMap::new();
     for p in pkgs {
         for (n, v, _path, det, vul) in &p.components {
@@ -953,11 +1238,20 @@ fn write(out: &Path, rel: &str, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// LEAPCHECK_INDEX_PYTHON overrides the gate for /python/ pages only (same values as
+/// LEAPCHECK_INDEX_PLUGINS); unset = the same gate as plugins and themes.
 pub fn generate(rules: &Path, out: &Path, base: &str) -> Result<usize> {
-    generate_with(rules, out, base, IndexMode::from_env())
+    let mode = IndexMode::from_env();
+    let py = std::env::var("LEAPCHECK_INDEX_PYTHON").ok().map(|v| IndexMode::parse(Some(&v))).unwrap_or(mode);
+    generate_modes(rules, out, base, mode, py)
 }
 
 fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Result<usize> {
+    generate_modes(rules, out, base, mode, mode)
+}
+
+fn generate_modes(rules: &Path, out: &Path, base: &str, wp_mode: IndexMode, py_mode: IndexMode) -> Result<usize> {
+    let mode = wp_mode;
     let base = base.trim_end_matches('/');
     let fixes: Vec<Fix> = std::fs::read_to_string(rules.join("fix-dictionary.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let mut pkgs = load(out)?;
@@ -966,11 +1260,25 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
     let today = build_date();
     let mut sitemap = vec![(format!("{base}/"), today.clone()), (format!("{base}/about/how-we-scan/"), today.clone())];
     // Library index first: package pages link to each library's page.
-    let (lib_pages, lib_index, lib_urls) = library_pages(&pkgs, base);
+    let site = Site::load(rules, &[&out.join("v1/php-versions.json"), Path::new("lists/php-versions.json")], &pkgs, &today);
+    let wp: Vec<&Pkg> = pkgs.iter().filter(|p| Kind::WP.contains(&p.kind)).collect();
+    let (lib_pages, lib_index, lib_urls) = library_pages(&wp, base);
+    let guides = load_guides(Path::new(GUIDES_DIR));
+    let guide_slugs: BTreeSet<String> = guides.iter().map(|g| g.slug.clone()).collect();
+    // Related block (spec §5): other indexable packages of the same kind bundling the same
+    // library, most installs first, slug order on ties (pkgs is already in that order).
+    let mut by_lib: BTreeMap<(Kind, String), Vec<&Pkg>> = BTreeMap::new();
+    for p in pkgs.iter().filter(|p| Kind::WP.contains(&p.kind) && pkg_indexable(p, mode)) {
+        let names: BTreeSet<&String> = p.components.iter().map(|c| &c.0).collect();
+        for n in names {
+            by_lib.entry((p.kind, n.clone())).or_default().push(p);
+        }
+    }
     for kind in Kind::ALL {
+        let mode = if kind == Kind::Python { py_mode } else { wp_mode };
         let of_kind: Vec<&Pkg> = pkgs.iter().filter(|p| p.kind == kind).collect();
         // Directory pages (paginated), indexable only when every verdict class is.
-        for (file, url, html) in directory_pages(&of_kind, kind, base, mode) {
+        for (file, url, html) in directory_pages_with(&of_kind, kind, base, mode, &site) {
             write(out, &file, &html)?;
             n += 1;
             if mode.directories() {
@@ -978,7 +1286,18 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
             }
         }
         for p in &of_kind {
-            let (html, index) = pkg_page(p, &fixes, base, mode, &lib_urls);
+            let mut related: Vec<(String, Vec<&Pkg>)> = vec![];
+            let mut seen_libs = BTreeSet::new();
+            for c in &p.components {
+                if related.len() >= 2 || !seen_libs.insert(&c.0) {
+                    continue;
+                }
+                let others: Vec<&Pkg> = by_lib.get(&(kind, c.0.clone())).map(|v| v.iter().filter(|o| o.slug != p.slug).take(5).copied().collect()).unwrap_or_default();
+                if !others.is_empty() {
+                    related.push((c.0.clone(), others));
+                }
+            }
+            let (html, index) = pkg_page_with(p, &fixes, base, mode, &lib_urls, &guide_slugs, &related, &site);
             write(out, &format!("{}/{}/index.html", kind.dir(), p.slug), &html)?;
             n += 1;
             if index {
@@ -988,22 +1307,30 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
     }
 
     // Guides (editorial Markdown); a missing folder simply means no guides yet.
-    let guides = load_guides(Path::new(GUIDES_DIR));
-    let mut glist = String::new();
+    let python_live = pkgs.iter().any(|p| p.kind == Kind::Python);
+    let (mut glist, mut gpy) = (String::new(), String::new());
     for g in &guides {
-        write(out, &format!("guides/{}/index.html", g.slug), &guide_page(g, base))?;
+        write(out, &format!("guides/{}/index.html", g.slug), &guide_page(g, base, python_live))?;
         n += 1;
         let d = iso_date(&g.updated);
         sitemap.push((format!("{base}/guides/{}/", g.slug), if d.is_empty() { today.clone() } else { d }));
-        let _ = write!(glist, "<li><a href=\"/guides/{}/\"><b>{}</b></a>{}</li>", esc(&g.slug), esc(&g.h1),
+        let list = if g.topic == "python" { &mut gpy } else { &mut glist };
+        let _ = write!(list, "<li><a href=\"/guides/{}/\"><b>{}</b></a>{}</li>", esc(&g.slug), esc(&g.h1),
             if g.description.is_empty() { String::new() } else { format!("<br><span class=\"small\">{}</span>", esc(&g.description)) });
     }
     let gbody = if guides.is_empty() {
-        "<h1>Guides</h1><p class=\"lead\">Plain-language guides to upgrading PHP on your WordPress site are coming soon.</p>".to_string()
+        "<h1>Guides</h1><p class=\"lead\">Plain-language guides to upgrading PHP and Python are coming soon.</p>".to_string()
     } else {
-        format!("<h1>Guides</h1><p class=\"lead\">Plain-language guides to upgrading PHP on your WordPress site safely.</p><ul>{glist}</ul>")
+        let mut g = "<h1>Guides</h1><p class=\"lead\">Plain-language guides to upgrading PHP and Python safely.</p>".to_string();
+        if !glist.is_empty() {
+            let _ = write!(g, "<h2>PHP and WordPress</h2><ul>{glist}</ul>");
+        }
+        if !gpy.is_empty() {
+            let _ = write!(g, "<h2>Python</h2><ul>{gpy}</ul>");
+        }
+        g
     };
-    write(out, "guides/index.html", &page("PHP upgrade guides for WordPress sites | LeapCheck", "Plain-language guides to PHP 8.2 end of life and upgrading your WordPress site to PHP 8.3, 8.4 and 8.5 safely.", &format!("{base}/guides/"), guides.is_empty(), "", &gbody))?;
+    write(out, "guides/index.html", &page("PHP and Python upgrade guides | LeapCheck", "Plain-language guides to PHP 8.2 end of life, PHP 8.4 errors and Python 3.12/3.13 removals: what breaks, and how to upgrade safely.", &format!("{base}/guides/"), guides.is_empty(), "", &gbody))?;
     n += 1;
     if !guides.is_empty() {
         // The guide list changes when a guide does: its newest guide date, else the build date.
@@ -1022,7 +1349,7 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
 
     // Home
     let counts = |kind: Kind| pkgs.iter().filter(|p| p.kind == kind).fold([0usize; 5], |mut c, p| {
-        match p.targets.get(MAIN_TARGET).map(|t| t.verdict.as_str()).unwrap_or("unknown") {
+        match p.main_verdict() {
             "compatible" => c[0] += 1,
             "issues" => c[1] += 1,
             "breaks" => c[2] += 1,
@@ -1038,19 +1365,27 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
     };
     let (tp, tt) = (counts(Kind::Plugin)[4], counts(Kind::Theme)[4]);
     let home = format!(r#"<h1>Check before you leap.</h1>
-<p class="lead">PHP 8.2 stops getting security fixes on 31 December 2026, and hosts are moving sites to newer PHP. LeapCheck tells you which of your plugins will break on PHP 8.3, 8.4 and 8.5, before you upgrade, including old libraries hidden inside them.</p>
-<div class="card"><div class="small">PHP 8.2 security support ends in</div><div class="count" id="cd">…</div>{eol}</div>
+<p class="lead">PHP {eb} stops getting security fixes on {el}, and hosts are moving sites to newer PHP. LeapCheck tells you which of your plugins will break on {vt}, before you upgrade, including old libraries hidden inside them.</p>
+<div class="card"><div class="small">PHP {eb} security support ends in</div><div class="count" id="cd">…</div>{eol}</div>
 <div class="card"><label for="q"><b>Is your plugin ready?</b> Type its WordPress.org slug (the folder name, e.g. <code>contact-form-7</code>)</label><p><input type="search" id="q" placeholder="plugin-slug" autocomplete="off"></p><div id="res" class="small"></div></div>
-<h2>What we've checked so far</h2><p>{tp} plugins and {tt} themes scanned for PHP 8.4:</p><ul>{sp}{st}</ul>
+<h2>What we've checked so far</h2><p>{tp} plugins and {tt} themes scanned for PHP 8.4:</p><ul>{sp}{st}</ul>{python}
 <div class="card"><b>Check your whole site at once.</b> The free LeapCheck plugin checks every plugin and theme you have installed. It only looks up public plugin names and versions, only after you agree, and sends nothing about your site.<p><a class="cta" href="/get/">Get the free plugin</a></p></div>
 <script>
-(function(){{var d=new Date("{DEADLINE}"),el=document.getElementById("cd");function t(){{var s=Math.max(0,(d-new Date())/1000|0);el.textContent=s?Math.floor(s/86400)+" days "+Math.floor(s%86400/3600)+" hours":"Support has ended";}}t();setInterval(t,60000);
+(function(){{var d=new Date("{deadline}"),el=document.getElementById("cd");function t(){{var s=Math.max(0,(d-new Date())/1000|0);el.textContent=s?Math.floor(s/86400)+" days "+Math.floor(s%86400/3600)+" hours":"Support has ended";}}t();setInterval(t,60000);
 var q=document.getElementById("q"),r=document.getElementById("res"),tm;q.addEventListener("input",function(){{clearTimeout(tm);tm=setTimeout(go,300);}});
 function go(){{var s=q.value.trim().toLowerCase();if(!/^[a-z0-9][a-z0-9-]{{0,199}}$/.test(s)){{r.textContent="";return;}}
 fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 0;return x.json();}}).then(function(i){{var a=document.createElement("a");a.setAttribute("href","/plugins/"+s+"/");a.textContent=s+" (version "+i.latest+")";r.textContent="Found: ";r.appendChild(a);}}).catch(function(){{r.textContent="Not in our database yet. Popular plugins are added first; check back soon.";}});}}}})();
 </script>"#,
-        eol = eol_guide(&guides).map(|g| format!("<p class=\"small\"><a href=\"/guides/{}/\">What PHP 8.2 end of life means for your site</a></p>", esc(&g.slug))).unwrap_or_default(),
-        sp = summary(Kind::Plugin), st = summary(Kind::Theme));
+        eol = eol_guide(&guides, &site.eol.branch).map(|g| format!("<p class=\"small\"><a href=\"/guides/{}/\">What PHP {} end of life means for your site</a></p>", esc(&g.slug), esc(&site.eol.branch))).unwrap_or_default(),
+        eb = esc(&site.eol.branch), el = esc(&site.eol_long()), vt = esc(&site.versions_text(Kind::Plugin)),
+        deadline = format!("{}T23:59:59Z", site.eol.date),
+        sp = summary(Kind::Plugin), st = summary(Kind::Theme),
+        python = {
+            let c = counts(Kind::Python);
+            if c[4] == 0 { String::new() } else {
+                format!("<p>Python too: <b>{}</b> popular PyPI packages scanned for Python 3.13: <b>{}</b> compatible, <b>{}</b> run with warnings, <b>{}</b> have errors. <a href=\"/python/\">See all Python package results</a></p>", c[4], c[0], c[1], c[2])
+            }
+        });
     let site_ld = format!("<script type=\"application/ld+json\">{}</script>", serde_json::json!({
         "@context": "https://schema.org",
         "@graph": [
@@ -1060,20 +1395,23 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
              "sameAs": [REPO_URL]}
         ]
     }).to_string().replace('<', "\\u003c"));
-    write(out, "index.html", &page("Will your WordPress site break on PHP 8.4? | LeapCheck", "Check which plugins break on PHP 8.3, 8.4 and 8.5 before PHP 8.2 support ends on 31 Dec 2026. Free, automated, open source.", &format!("{base}/"), false, &site_ld, &home))?;
+    let home_desc = format!("Check which plugins break on {} before PHP {} support ends on {}. Free, automated, open source.", site.versions_text(Kind::Plugin), site.eol.branch, site.eol_short());
+    write(out, "index.html", &page("Will your WordPress site break on PHP 8.4? | LeapCheck", &home_desc, &format!("{base}/"), false, &site_ld, &home))?;
     n += 1;
 
+    let about_versions = site.versions_text(Kind::Plugin);
     let about = r#"<h1>How we scan</h1>
 <p class="lead">LeapCheck reads the public code of each plugin version and checks it against the known changes in every PHP version. It never runs plugin code.</p>
 <h2>What we check</h2><ul>
-<li><b>PHP compatibility</b> with <a href="https://github.com/PHPCompatibility/PHPCompatibility">PHPCompatibility</a>, an open-source rule set built from PHP's official change notes, for PHP 8.3, 8.4 and 8.5.</li>
+<li><b>PHP compatibility</b> with <a href="https://github.com/PHPCompatibility/PHPCompatibility">PHPCompatibility</a>, an open-source rule set built from PHP's official change notes, for {about_versions}. Versions newer than the rules fully cover are marked “early results”: a clean result there means no known problems yet, not a guarantee.</li>
 <li><b>Hidden libraries</b>: copies of other libraries bundled inside a plugin, found by package manifests, file signatures and <a href="https://github.com/RetireJS/retire.js">RetireJS</a> open data (Apache-2.0) for JavaScript.</li>
-<li><b>Server requirements</b>: PHP extensions the code appears to use.</li></ul>
+<li><b>Server requirements</b>: PHP extensions the code appears to use.</li>
+<li><b>Python packages</b>, for Python 3.12, 3.13 and 3.14: our own open rules (<code>engine/rules/python-stdlib.json</code>), taken from the official “What's New in Python” pages, for standard-library modules and functions that were removed (errors) or deprecated (warnings). We read the published wheel or source archive from PyPI and never run or install it. Code that only runs on older Python (inside <code>try/except ImportError</code>, a <code>sys.version_info</code> check, <code>hasattr()</code> or <code>if TYPE_CHECKING:</code>) is shown as guarded and not counted. A <code>Requires-Python</code> limit that excludes a version counts as an error; a backport the package depends on (for example <code>legacy-cgi</code>) clears the matching removal. Tests, docs and build scripts such as <code>setup.py</code> are not scanned.</li></ul>
 <h2>Verdicts</h2><ul><li>✅ <b>Compatible</b>: nothing known to break or be deprecated.</li><li>⚠️ <b>Runs, with warnings</b>: deprecated features only.</li><li>❌ <b>Errors found</b>: removed or changed features that can stop code working.</li><li>❓ <b>Not scannable</b>: encoded or unreadable code.</li></ul>
 <h2>Limits</h2><p>Static analysis can't see code that is generated while running, <code>eval</code>, or encoded files, and it can't find a plugin's own logic bugs. A clean result is not a guarantee: always test upgrades on a staging copy first.</p>
 <h2>Freshness and corrections</h2><p>New plugin versions are re-scanned automatically. Every result records the engine and rule versions that produced it. If a result looks wrong, <a href="https://github.com/infinityman11/leapcheck/issues/new?title=Wrong%20result">report it</a>; plugin authors can request a re-scan the same way.</p>
 <h2>Open source</h2><p>The scanner is open source: <a href="https://github.com/infinityman11/leapcheck">github.com/infinityman11/leapcheck</a>.</p>"#;
-    write(out, "about/how-we-scan/index.html", &page("How LeapCheck scans plugins for PHP compatibility", "Methodology, verdicts and limits of LeapCheck's automated PHP compatibility scans.", &format!("{base}/about/how-we-scan/"), false, "", about))?;
+    write(out, "about/how-we-scan/index.html", &page("How LeapCheck scans plugins for PHP compatibility", "Methodology, verdicts and limits of LeapCheck's automated PHP compatibility scans.", &format!("{base}/about/how-we-scan/"), false, "", &about.replace("{about_versions}", &esc(&about_versions))))?;
     n += 1;
 
     let get = r#"<h1>Get the free LeapCheck plugin</h1>
@@ -1209,11 +1547,11 @@ mod tests {
 
     fn synthetic(kind: Kind, slug: &str, verdict: &str, installs: i64, unique: bool) -> Pkg {
         let mut targets = BTreeMap::new();
-        targets.insert(MAIN_TARGET.to_string(), Target { verdict: verdict.into(), errors: 0, warnings: 0, findings: vec![] });
+        targets.insert(kind.main_target().to_string(), Target { verdict: verdict.into(), errors: 0, warnings: 0, findings: vec![] });
         Pkg {
             kind, slug: slug.into(), display: slug.into(), installs: Some(installs), version: "1.0".into(), scanned_at: "2026-11-20".into(), targets,
             components: if unique { vec![("x".into(), None, "p".into(), "signature".into(), 0)] } else { vec![] },
-            requirements: vec![], history: vec![],
+            requirements: vec![], history: vec![], rank: None, meta: serde_json::Value::Null,
         }
     }
 
@@ -1451,7 +1789,8 @@ mod tests {
         for p in &mut pkgs {
             p.components = (0..30).map(|l| (format!("lib{l:02}"), Some("1.0".into()), "x".into(), "signature".into(), 0)).collect();
         }
-        let (pages, index, urls) = library_pages(&pkgs, "https://x.test");
+        let refs: Vec<&Pkg> = pkgs.iter().collect();
+        let (pages, index, urls) = library_pages(&refs, "https://x.test");
         assert!(index);
         let files: Vec<&str> = pages.iter().map(|(f, _, _)| f.as_str()).collect();
         assert_eq!(files, ["libraries/index.html", "libraries/page/2/index.html", "libraries/page/3/index.html"]);
@@ -1498,5 +1837,166 @@ mod tests {
         assert!(sm.lines().filter(|l| l.starts_with("<url>")).all(|l| l.contains("<lastmod>")), "{sm}");
         assert!(sm.contains("<url><loc>https://x.test/privacy/</loc><lastmod>2026-11-16</lastmod></url>"));
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// One exported PyPI package as `leapcheck export` writes it.
+    fn py_fixture(out: &Path, name: &str, verdict: &str, rank: i64) {
+        let d = out.join("v1/pypi").join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.json"), serde_json::json!({"name": name, "versions": ["1.0"], "latest": "1.0"}).to_string()).unwrap();
+        let (errors, findings) = if verdict == "breaks" {
+            (1, serde_json::json!([{"rule_id": "python.removed.cgi", "severity": "error", "confidence": "high", "message": "The cgi module was removed in Python 3.13.", "file": "pkg/web.py", "line": 3}]))
+        } else {
+            (0, serde_json::json!([]))
+        };
+        let t = serde_json::json!({"verdict": verdict, "errors": errors, "warnings": 0, "findings": findings});
+        std::fs::write(d.join("1.0.json"), serde_json::json!({
+            "name": name, "version": "1.0", "display_name": name, "active_installs": null, "scanned_at": "2026-11-29T10:00:00Z",
+            "targets": {"python:3.12": t, "python:3.13": t, "python:3.14": t},
+            "components": [{"name": "six", "version": "1.16.0", "path": "pkg/_vendor/six.py", "detection": "vendored-dir", "known_vulnerabilities": 0}],
+            "requirements": [], "metadata": {"rank": rank, "requires_python": ">=3.9", "python_classifiers": ["3.12", "3.13"]},
+        }).to_string()).unwrap();
+    }
+
+    #[test]
+    fn python_packages_share_the_generator() {
+        let out = tmp_out("python");
+        py_fixture(&out, "goodpkg", "compatible", 1);
+        py_fixture(&out, "oldpkg", "breaks", 2);
+        fixture(&out, Kind::Plugin, "plug", "Plug", "1.0", "compatible", 5000);
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::Compatible).unwrap();
+        let good = read(&out, "python/goodpkg/index.html");
+        assert!(good.contains("<title>Is goodpkg compatible with Python 3.13? Yes, v1.0</title>"), "{good}");
+        assert!(good.contains("<h1>Is goodpkg compatible with Python 3.13?</h1>"));
+        assert!(good.contains("<b>Python 3.12</b>") && good.contains("<b>Python 3.14</b>") && !good.contains("PHP 8.4"));
+        assert!(good.contains("href=\"/v1/pypi/goodpkg/1.0.json\"") && good.contains("\"url\":\"https://pypi.org/project/goodpkg/\""));
+        assert!(good.contains("Requires-Python: <code>&gt;=3.9</code>"));
+        assert!(good.contains("\"item\":\"https://x.test/python/\",\"name\":\"Python packages\""));
+        assert!(!good.contains("noindex"), "compatible and ranked: indexable");
+        assert!(!good.contains("Get the free plugin") && !good.contains("wordpress.org/support"));
+        let old = read(&out, "python/oldpkg/index.html");
+        assert!(old.contains("noindex") && old.contains("1 error found"));
+        assert!(old.contains("<code>pkg/web.py:3</code>"));
+        // Directory, sitemap, home, nav, footer.
+        let dir = read(&out, "python/index.html");
+        assert!(dir.contains("<th>Package</th>") && dir.contains("<th>Python 3.13</th>") && dir.contains("<a href=\"/python/goodpkg/\">goodpkg</a>"));
+        assert!(dir.find("/python/goodpkg/").unwrap() < dir.find("/python/oldpkg/").unwrap(), "sorted by rank");
+        let sm = read(&out, "sitemap.xml");
+        assert!(sm.contains("https://x.test/python/goodpkg/") && !sm.contains("https://x.test/python/oldpkg/") && !sm.contains("<loc>https://x.test/python/</loc>"));
+        let home = read(&out, "index.html");
+        assert!(home.contains("<a href=\"/python/\">See all Python package results</a>") && home.contains("<a href=\"/python/\">Python</a>"));
+        assert!(home.contains("PHP is a trademark of The PHP Group. Python is a trademark of the Python Software Foundation."));
+        // Vendored Python copies stay out of the WordPress library index.
+        assert!(!read(&out, "libraries/index.html").contains("goodpkg"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn python_gate_can_be_held_back() {
+        let out = tmp_out("pygate");
+        py_fixture(&out, "goodpkg", "compatible", 1);
+        fixture(&out, Kind::Plugin, "plug", "Plug", "1.0", "compatible", 5000);
+        generate_modes(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::Compatible, IndexMode::None).unwrap();
+        assert!(read(&out, "python/goodpkg/index.html").contains("noindex"));
+        let sm = read(&out, "sitemap.xml");
+        assert!(!sm.contains("/python/goodpkg/") && sm.contains("/plugins/plug/"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn guide_cta_follows_topic() {
+        assert_eq!(guide_topic("python-3-13-removed-modules", None), "python");
+        assert_eq!(guide_topic("distutils-removed-python-3-12", None), "python");
+        assert_eq!(guide_topic("php-8-4-changes-wordpress", None), "php");
+        assert_eq!(guide_topic("anything", Some("Python")), "python");
+        assert_eq!(guide_topic("python-x", Some("php")), "php");
+        let py = parse_guide("python-3-13-removed-modules", "---\ntitle: T\n---\nBody").unwrap();
+        let php = parse_guide("php-8-2-end-of-life", "---\ntitle: T\n---\nBody").unwrap();
+        let tagged = parse_guide("upgrade-notes", "---\ntitle: T\ntopic: python\n---\nBody").unwrap();
+        assert_eq!(tagged.topic, "python");
+        let live = guide_page(&py, "https://x.test", true);
+        assert!(live.contains("href=\"/python/\"") && !live.contains("/get/"));
+        let not_live = guide_page(&py, "https://x.test", false);
+        assert!(!not_live.contains("class=\"cta\""), "no card until the Python directory exists");
+        assert!(guide_page(&php, "https://x.test", true).contains("href=\"/get/\""));
+    }
+
+    #[test]
+    fn learn_more_and_related_blocks() {
+        let mut p = synthetic(Kind::Python, "x", "breaks", 0, false);
+        p.targets.get_mut(PY_MAIN_TARGET).unwrap().findings = vec![("python.removed.distutils".into(), "error".into(), "high".into(), "m".into(), "a.py".into(), 1, None)];
+        let all: BTreeSet<String> = ["distutils-removed-python-3-12", "python-3-13-package-compatibility", "python-3-13-removed-modules"].iter().map(|s| s.to_string()).collect();
+        let links = learn_more(&p, &all);
+        assert_eq!(links.iter().map(|l| l.0).collect::<Vec<_>>(), ["distutils-removed-python-3-12", "python-3-13-package-compatibility"]);
+        assert!(learn_more(&p, &BTreeSet::new()).is_empty(), "missing guides are never linked");
+        let mut wp = synthetic(Kind::Plugin, "y", "breaks", 0, true);
+        wp.targets.get_mut(MAIN_TARGET).unwrap().findings = vec![("PHPCompatibility.FunctionUse.RemovedFunctions.eachRemoved".into(), "error".into(), "high".into(), "m".into(), "a.php".into(), 1, None)];
+        let g: BTreeSet<String> = ["php-8-4-changes-wordpress", "hidden-libraries-php-upgrades", "php-8-4-wordpress-plugins-not-compatible", "wordpress-php-8-4-errors"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(learn_more(&wp, &g).iter().map(|l| l.0).collect::<Vec<_>>(), ["php-8-4-changes-wordpress", "hidden-libraries-php-upgrades", "php-8-4-wordpress-plugins-not-compatible"]);
+        // Related: generated pages link other indexable plugins bundling the same library.
+        let out = tmp_out("related");
+        fixture(&out, Kind::Plugin, "a", "A", "1.0", "compatible", 300);
+        fixture(&out, Kind::Plugin, "b", "B", "1.0", "compatible", 200);
+        fixture(&out, Kind::Plugin, "c", "C", "1.0", "breaks", 100);
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::Compatible).unwrap();
+        let a = read(&out, "plugins/a/index.html");
+        assert!(a.contains("<h3>Also bundles jQuery</h3>") && a.contains("<a href=\"/plugins/b/\">B</a>"));
+        assert!(!a.contains("<a href=\"/plugins/c/\">") && !a.contains("<a href=\"/plugins/a/\">"), "only indexable others");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn php_targets_come_from_the_data() {
+        let out = tmp_out("php86");
+        fixture(&out, Kind::Plugin, "old", "Old", "1.0", "compatible", 9000);
+        fixture(&out, Kind::Plugin, "new", "New", "2.0", "compatible", 8000);
+        // `new` was scanned after PHP 8.6 became a target.
+        let f = out.join("v1/wordpress-plugin/new/2.0.json");
+        let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        doc["targets"]["php:8.6"] = doc["targets"]["php:8.4"].clone();
+        std::fs::write(&f, doc.to_string()).unwrap();
+        std::fs::create_dir_all(out.join("rules")).unwrap();
+        std::fs::write(out.join("rules/php-rule-coverage.json"), r#"{"full_coverage_through": "8.5"}"#).unwrap();
+        std::fs::write(out.join("v1/php-versions.json"), serde_json::json!({"schema": 1, "branches": [
+            {"branch": "8.1", "security_support_until": "2025-12-31"},
+            {"branch": "8.2", "security_support_until": "2026-12-31"},
+            {"branch": "8.3", "security_support_until": "2027-12-31"},
+            {"branch": "8.6", "security_support_until": "2030-12-31"}]}).to_string()).unwrap();
+        generate_with(&out.join("rules"), &out, "https://x.test", IndexMode::Compatible).unwrap();
+        let new = read(&out, "plugins/new/index.html");
+        assert!(new.contains("<b>PHP 8.6 (early results)</b><span class=\"chip ok\">✅ No known problems yet</span>"), "{new}");
+        assert!(new.contains("<b>PHP 8.5</b><span class=\"chip ok\">✅ Compatible</span>"));
+        assert!(new.contains("<b>Early results</b> for PHP versions newer than 8.5"));
+        assert!(new.contains("plus PHP 8.3 and 8.5 and 8.6"));
+        let old = read(&out, "plugins/old/index.html");
+        assert!(old.contains("<b>PHP 8.6 (early results)</b><span class=\"chip unk\">Not checked yet</span>"));
+        assert!(!old.contains("<b>Early results</b>"), "no early note without an early result");
+        let dir = read(&out, "plugins/index.html");
+        assert!(dir.contains("checked against PHP 8.3, 8.4, 8.5 and 8.6 (8.6: early results)"));
+        let home = read(&out, "index.html");
+        let today = build_date();
+        if today.as_str() <= "2026-12-31" {
+            assert!(home.contains("PHP 8.2 stops getting security fixes on 31 December 2026") && home.contains("new Date(\"2026-12-31T23:59:59Z\")"));
+        }
+        assert!(read(&out, "about/how-we-scan/index.html").contains("for PHP 8.3, 8.4, 8.5 and 8.6 (8.6: early results)"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn eol_and_early_rules() {
+        let v = r#"{"branches": [{"branch": "8.2", "security_support_until": "2026-12-31"}, {"branch": "8.3", "security_support_until": "2027-12-31"}, {"branch": "7.4", "security_support_until": "2099-01-01"}]}"#;
+        assert_eq!(eol_from_versions(v, "2026-11-29"), Some(Eol { branch: "8.2".into(), date: "2026-12-31".into() }));
+        assert_eq!(eol_from_versions(v, "2027-01-01"), Some(Eol { branch: "8.3".into(), date: "2027-12-31".into() }), "moves on after the date");
+        assert_eq!(eol_from_versions("not json", "2026-11-29"), None);
+        let s = Site::default();
+        assert_eq!((s.eol_long(), s.eol_short()), ("31 December 2026".to_string(), "31 Dec 2026".to_string()));
+        assert!(!s.is_early("php:8.5") && s.is_early("php:8.6") && s.is_early("php:8.10") && !s.is_early("python:3.14"));
+        assert_eq!(s.versions_text(Kind::Plugin), "PHP 8.3, 8.4 and 8.5");
+        // A main target that is early never gets a plain "Yes".
+        let site = Site { full_through: "8.3".into(), ..Site::default() };
+        let p = synthetic(Kind::Plugin, "x", "compatible", 50_000, true);
+        let (html, _) = pkg_page_with(&p, &[], "https://x.test", IndexMode::All, &BTreeMap::new(), &BTreeSet::new(), &[], &site);
+        assert!(html.contains("<title>Is x compatible with PHP 8.4? No known problems yet</title>"), "{html}");
+        assert!(!html.contains("Yes, v") && html.contains("no known problems yet (early results)"));
     }
 }

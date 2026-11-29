@@ -1,0 +1,4 @@
+{
+  "full_coverage_through": "8.5",
+  "notes": "Newest PHP version whose changes the PHPCompatibility rules are treated as covering in full. Results for newer targets (taken from lists/php-versions.json by the nightly scan) are labelled 'early results' on the site and never shown as a plain 'Compatible'. Raise this after checking the PHPCompatibility changelog for that version. 8.5 is a cautious setting: the installed PHPCompatibility already knows some 8.6 changes, but its coverage of 8.6 is not verified."
+}

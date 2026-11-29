@@ -398,7 +398,7 @@ fn verdicts(per_target: &[(String, Vec<Finding>)], encoded: u32) -> Vec<(String,
     let db = fx.path().join("t.sqlite");
     let conn = crate::db::open(db.to_str().unwrap()).unwrap();
     let run = crate::trace::Run::start(&conn, "test", serde_json::json!({})).unwrap();
-    crate::store(&conn, &run.id, "wordpress-plugin", "fixture", "1.0", &[], &[], per_target, encoded, &|_| false).unwrap();
+    crate::store(&conn, &run.id, "wordpress-plugin", "php", "fixture", "1.0", &[], &[], per_target, encoded, &|_| false).unwrap();
     let mut stmt = conn.prepare("SELECT target, verdict, errors, warnings FROM result ORDER BY target").unwrap();
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
     rows.map(|r| r.unwrap()).collect()
@@ -1288,7 +1288,7 @@ fn stored(per_target: &[(String, Vec<Finding>)], encoded: u32) -> Vec<(String, S
     let db = fx.path().join("t.sqlite");
     let conn = crate::db::open(db.to_str().unwrap()).unwrap();
     let run = crate::trace::Run::start(&conn, "test", serde_json::json!({})).unwrap();
-    crate::store(&conn, &run.id, "wordpress-plugin", "fixture", "1.0", &[], &[], per_target, encoded, &|_| false).unwrap();
+    crate::store(&conn, &run.id, "wordpress-plugin", "php", "fixture", "1.0", &[], &[], per_target, encoded, &|_| false).unwrap();
     let mut stmt = conn.prepare("SELECT id, target, verdict, errors FROM result ORDER BY target").unwrap();
     let rows: Vec<(i64, String, String, i64)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|r| r.unwrap()).collect();
     rows.into_iter()
@@ -1365,7 +1365,7 @@ fn h_hand_confirmed_bundled_break_keeps_breaks() {
     let conn = crate::db::open(fx.path().join("t.sqlite").to_str().unwrap()).unwrap();
     let run = crate::trace::Run::start(&conn, "test", serde_json::json!({})).unwrap();
     let per_target = vec![("8.4".to_string(), vec![f])];
-    crate::store(&conn, &run.id, "wordpress-plugin", "w3-total-cache", "2.11.0", &[], &[], &per_target, 0, &|x| rules.is_confirmed_break("w3-total-cache", x)).unwrap();
+    crate::store(&conn, &run.id, "wordpress-plugin", "php", "w3-total-cache", "2.11.0", &[], &[], &per_target, 0, &|x| rules.is_confirmed_break("w3-total-cache", x)).unwrap();
     let (v, m): (String, String) = conn.query_row("SELECT r.verdict, f.message FROM result r JOIN finding f ON f.result_id = r.id", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((v.as_str(), m.as_str()), ("breaks", "test message"));
 }
@@ -1781,7 +1781,7 @@ fn scan_dir_metadata_is_stored_and_exported() {
     crate::store_dir_meta(&conn, eco, "wp-file-manager", None, None).unwrap();
     assert!(crate::store_dir_meta(&conn, eco, "x", None, Some(-1)).is_err());
     let run = crate::trace::Run::start(&conn, "test", serde_json::json!({})).unwrap();
-    crate::store(&conn, &run.id, eco, "wp-file-manager", "8.0.7", &[], &[], &[("8.4".to_string(), vec![])], 0, &|_| false).unwrap();
+    crate::store(&conn, &run.id, eco, "php", "wp-file-manager", "8.0.7", &[], &[], &[("8.4".to_string(), vec![])], 0, &|_| false).unwrap();
     let out = fx.path().join("out");
     crate::export(&conn, &out).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("v1/wordpress-plugin/wp-file-manager/8.0.7.json")).unwrap()).unwrap();

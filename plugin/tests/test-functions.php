@@ -365,5 +365,14 @@ check(
 	array() === leapcheck_find_conflicts( array( row( 'a', true, array( lib( 'x', '1.0' ) ) ), array( 'item' => $custom, 'record' => array( 'status' => 'missing' ) ) ) )
 );
 
+// ---- Targets: a newer PHP target in the data (e.g. php:8.6, early results) is never shown ----
+$with_86 = json_decode( result_json( 'newer', '1.0', 'compatible' ), true );
+$with_86['targets']['php:8.6'] = array( 'verdict' => 'compatible', 'errors' => 0, 'warnings' => 0, 'findings' => array() );
+$parsed_86 = leapcheck_parse_result( $with_86 );
+check( 'targets: result with a php:8.6 target still parses', is_array( $parsed_86 ) );
+check( 'targets: the plugin reports only its known targets', array( '8.3', '8.4', '8.5' ) === leapcheck_targets() );
+check( 'targets: php:8.6 is not among them', ! in_array( '8.6', leapcheck_targets(), true ) );
+check( 'targets: known target unaffected by the extra one', 'compatible' === leapcheck_item_verdict( array( 'status' => 'ok', 'data' => $parsed_86 ), '8.4' ) );
+
 echo $failures ? "\n$failures failure(s)\n" : "\nAll tests passed\n";
 exit( $failures ? 1 : 0 );
