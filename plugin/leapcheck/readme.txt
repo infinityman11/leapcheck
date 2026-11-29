@@ -4,7 +4,7 @@ Tags: php, php 8, compatibility, upgrade, php version
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.1
+Stable tag: 0.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -37,7 +37,7 @@ Results come from static analysis. It cannot see everything (for example code bu
 
 = Does this plugin send data about my site? =
 
-No. After you opt in, the plugin downloads one public file per plugin and theme. The file address contains only the plugin or theme folder name and its version number. No site address, user data, content or settings are sent. The plugin replaces the default WordPress user agent (which contains your site address) with a neutral one.
+Only after you opt in, and only what is needed to fetch the results. The plugin downloads one public file per plugin and theme, so each request reveals the slug (folder name) and version number of one installed plugin or theme. Like any web request, it also reveals your web server's IP address to the results service. No site address, user data, content or settings are sent. The plugin replaces the default WordPress user agent (which contains your site address) with a neutral one. See the Privacy section for details.
 
 = Why does a plugin show "not in database yet"? =
 
@@ -77,6 +77,9 @@ LeapCheck privacy policy: https://leapcheck.vercel.app/privacy/ . The service is
 Shows needed PHP extensions, library conflicts between plugins, and closest-version results.
 
 == Changelog ==
+
+= 0.2.2 =
+* Readme: the FAQ now states exactly what each request reveals (plugin or theme slug, version, and the web server's IP address), matching the Privacy section.
 
 = 0.2.1 =
 * Closest-version results are only used within the same major version.
