@@ -26,7 +26,7 @@ If your site has been on PHP 8.2, you may already see these in your log. They ar
 
 PHP 8.2 deprecated creating a property on an object when the class doesn't declare it. For example, with an empty class `Settings`, the line `$s->color = 'blue';` logs *Creation of dynamic property Settings::$color is deprecated*.
 
-Fix: declare the property (`public $color;`) in the class. If a class really needs arbitrary properties, mark it with the `#[\AllowDynamicProperties]` attribute. `stdClass` objects are not affected.
+Fix: declare the property (`public $color;`) in the class. If a class really needs arbitrary properties, mark it with the `#[\AllowDynamicProperties]` attribute. `stdClass` objects are not affected. More detail, including what site owners should do: [Fix "Creation of dynamic property is deprecated"](/guides/fix-creation-of-dynamic-property-deprecated/).
 
 ### Other PHP 8.2 deprecations you may meet
 

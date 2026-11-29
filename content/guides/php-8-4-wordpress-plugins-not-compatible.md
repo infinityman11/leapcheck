@@ -23,7 +23,7 @@ Then look at **where** the finding is:
 
 Automated checks read code without running it, so they can also be wrong in both directions. For example, code that is only used on older PHP versions can still be flagged. Each finding on our [plugin results](/plugins/) shows the file, line and rule, so you or a developer can check it. If you think a result is wrong, please report it from the results page.
 
-For what common messages mean, see [what changed in PHP 8.3, 8.4 and 8.5](/guides/php-8-4-changes-wordpress/).
+For what common messages mean, see [WordPress PHP 8.4 errors explained](/guides/wordpress-php-8-4-errors/) and [what changed in PHP 8.3, 8.4 and 8.5](/guides/php-8-4-changes-wordpress/).
 
 ## Step 2: Update the plugin
 
