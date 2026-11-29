@@ -11,6 +11,8 @@
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       leapcheck
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  * @package LeapCheck
  */
 

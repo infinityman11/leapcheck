@@ -1,0 +1,25 @@
+# Machine-readable licensing for every file (REUSE Specification 3.x, https://reuse.software/spec/).
+# Check with: pipx run reuse lint
+# When several annotations match a file, the last one in this file wins.
+version = 1
+
+# Default: everything in the repository is MIT.
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 agkartikey575 and LeapCheck contributors"
+SPDX-License-Identifier = "MIT"
+
+# WordPress plugin, its tests and build script: GPL-2.0-or-later.
+[[annotations]]
+path = "plugin/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 agkartikey575 and LeapCheck contributors"
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# Third-party data, redistributed unmodified.
+[[annotations]]
+path = "engine/rules/retire-jsrepository.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2018 Erlend Oftedal and the RetireJS contributors"
+SPDX-License-Identifier = "Apache-2.0"

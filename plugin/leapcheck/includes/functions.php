@@ -5,6 +5,8 @@
  * Nothing in this file runs on load; it only defines functions.
  * Result file format: docs/07-interfaces.md ("Static result files").
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  * @package LeapCheck
  */
 

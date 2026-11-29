@@ -1,0 +1,23 @@
+engine/rules/retire-jsrepository.json
+=====================================
+
+This file is the RetireJS vulnerability repository, redistributed unmodified.
+
+  Source:    https://github.com/RetireJS/retire.js (repository/jsrepository.json)
+  Licence:   Apache License, Version 2.0 (../../LICENSES/Apache-2.0.txt,
+             https://www.apache.org/licenses/LICENSE-2.0)
+  Copyright: Copyright 2018 Erlend Oftedal and the RetireJS contributors
+
+Upstream NOTICE (https://github.com/RetireJS/retire.js/blob/master/NOTICE.md),
+in substance: Copyright 2018 Erlend Oftedal. Licensed under the Apache License,
+Version 2.0; you may not use this file except in compliance with the License.
+Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the License for the specific language governing
+permissions and limitations under the License.
+
+Download date, size and SHA-256: engine/rules/README.md, section 3.
+If the file is ever changed (filtered, reformatted), add a line here saying
+what was changed and when (Apache-2.0 section 4(b)).
+
+All other files in engine/rules/ are LeapCheck's own data under the MIT
+License (../LICENSE).

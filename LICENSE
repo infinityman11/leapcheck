@@ -1,8 +1,19 @@
-LeapCheck is made of parts with different licences:
+LeapCheck is made of parts with different licences. REUSE.toml gives the
+licence of every file in machine-readable form; licence texts are in LICENSES/.
 
-- engine/, tools/, docs/, content/, lists/ and .github/: MIT License (below)
-- plugin/: GNU General Public License v2.0 or later (see plugin/LICENSE)
-- engine/rules/retire-jsrepository.json: Apache License 2.0, from RetireJS (see engine/rules/README.md)
+  Path                                      Licence (SPDX)
+  ----------------------------------------  ---------------------------------
+  engine/ (Rust engine, site generator)     MIT (engine/LICENSE)
+  engine/rules/ (our own rule data)         MIT
+  engine/rules/retire-jsrepository.json     Apache-2.0, from RetireJS (engine/rules/NOTICE)
+  plugin/ (WordPress plugin)                GPL-2.0-or-later (plugin/LICENSE)
+  tools/, lists/, docs/, content/, .github/ MIT
+  tools/php/vendor/ (installed, not         each package's own licence
+    committed)                              (BSD-3-Clause, LGPL-3.0-or-later, MIT)
+
+Third-party attributions: THIRD_PARTY_NOTICES.md.
+
+----------------------------------------------------------------------------
 
 MIT License
 

@@ -2,6 +2,8 @@
 /**
  * Admin screen: Tools → LeapCheck.
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  * @package LeapCheck
  */
 

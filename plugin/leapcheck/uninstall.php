@@ -2,6 +2,8 @@
 /**
  * Uninstall: remove all LeapCheck options and cached results.
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  * @package LeapCheck
  */
 
