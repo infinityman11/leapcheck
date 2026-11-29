@@ -11,6 +11,10 @@ const DEADLINE: &str = "2026-12-31T23:59:59Z";
 const MAIN_TARGET: &str = "php:8.4";
 const TARGETS: [&str; 3] = ["php:8.3", "php:8.4", "php:8.5"];
 const MAX_ROWS: usize = 50;
+/// The public source repository, linked from every page.
+const REPO_URL: &str = "https://github.com/infinityman11/leapcheck";
+/// Date of the privacy page's "Last updated" line, for its sitemap lastmod. Change both together.
+const PRIVACY_UPDATED: &str = "2026-11-16";
 /// Editorial guides (front matter + Markdown), relative to the working directory.
 const GUIDES_DIR: &str = "content/guides";
 /// The library index stays noindex until the dataset is big enough to be useful on its own.
@@ -18,6 +22,54 @@ const LIBRARY_INDEX_MIN_PLUGINS: usize = 100;
 
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// Longest short name, in characters, before it is cut on a word boundary.
+const SHORT_NAME_MAX: usize = 35;
+/// Titles longer than this drop the " | LeapCheck" suffix.
+const TITLE_MAX: usize = 60;
+
+/// A short form of a WordPress.org display name for titles: the part before the first tagline
+/// separator (" – ", " — ", " - ", " | ", ": "), capped at about SHORT_NAME_MAX characters on a
+/// word boundary. Falls back to the full name when the cut would leave nothing.
+fn short_name(display: &str) -> String {
+    let display = display.trim();
+    let cut = [" – ", " — ", " - ", " | ", ": "].iter().filter_map(|sep| display.find(sep)).min().unwrap_or(display.len());
+    let mut s = display[..cut].trim();
+    if s.is_empty() {
+        s = display;
+    }
+    if s.chars().count() <= SHORT_NAME_MAX {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        let next = if out.is_empty() { w.chars().count() } else { out.chars().count() + 1 + w.chars().count() };
+        if next > SHORT_NAME_MAX {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    if out.is_empty() {
+        out = s.chars().take(SHORT_NAME_MAX).collect();
+    }
+    let out = out.trim_end_matches(|c: char| c.is_whitespace() || ",;&+(/".contains(c)).to_string();
+    format!("{out}…")
+}
+
+/// "{title} | LeapCheck" when that fits in TITLE_MAX characters, otherwise the bare title.
+/// Package titles drop the brand first, then the short answer, to stay within TITLE_MAX.
+fn branded(title: &str) -> String {
+    let t = format!("{title} | LeapCheck");
+    if t.chars().count() <= TITLE_MAX { t } else { title.to_string() }
+}
+
+/// Today's date (UTC) as YYYY-MM-DD, for sitemap lastmod of pages rebuilt on every run.
+fn build_date() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
 
 /// Decode the few HTML entities WordPress.org uses in plugin names.
@@ -112,6 +164,8 @@ impl IndexMode {
 
 /// Rows per directory page (/plugins/, /plugins/page/2/, ...), so no page grows huge.
 const DIR_PAGE_SIZE: usize = 500;
+/// Library index pages hold about this many package links each (the whole index was over 1 MB).
+const LIB_PAGE_LINKS: usize = 1500;
 
 /// A slug that is safe to use as a single path segment.
 fn valid_slug(s: &str) -> bool {
@@ -179,11 +233,11 @@ fn page(title: &str, desc: &str, canonical: &str, noindex: bool, jsonld: &str, b
 <title>{t}</title><meta name=\"description\" content=\"{d}\"><link rel=\"canonical\" href=\"{c}\">{robots}\
 <meta property=\"og:title\" content=\"{t}\"><meta property=\"og:description\" content=\"{d}\"><meta property=\"og:type\" content=\"website\">\
 <style>{css}</style>{jsonld}</head><body><div class=\"wrap\">\
-<header class=\"top\"><a class=\"brand\" href=\"/\">Leap<span>Check</span></a><nav class=\"small\"><a href=\"/plugins/\">Plugins</a> · <a href=\"/themes/\">Themes</a> · <a href=\"/libraries/\">Libraries</a> · <a href=\"/guides/\">Guides</a> · <a href=\"/about/how-we-scan/\">How we scan</a> · <a href=\"https://github.com/agkartikey575/leapcheck\">Open source</a></nav></header>\
+<header class=\"top\"><a class=\"brand\" href=\"/\">Leap<span>Check</span></a><nav class=\"small\"><a href=\"/plugins/\">Plugins</a> · <a href=\"/themes/\">Themes</a> · <a href=\"/libraries/\">Libraries</a> · <a href=\"/guides/\">Guides</a> · <a href=\"/about/how-we-scan/\">How we scan</a> · <a href=\"https://github.com/infinityman11/leapcheck\">Open source</a></nav></header>\
 {body}\
 <footer>LeapCheck checks public plugin and theme code for PHP version compatibility with open-source static analysis. Results are automated and are not a guarantee. \
 LeapCheck is not affiliated with WordPress, the WordPress Foundation or any plugin or theme author; names are trademarks of their owners. \
-<a href=\"/about/how-we-scan/\">Methodology and limits</a> · <a href=\"/privacy/\">Privacy</a> · <a href=\"https://github.com/agkartikey575/leapcheck/issues/new?title=Wrong%20result\">Report a wrong result</a></footer>\
+<a href=\"/about/how-we-scan/\">Methodology and limits</a> · <a href=\"/privacy/\">Privacy</a> · <a href=\"https://github.com/infinityman11/leapcheck/issues/new?title=Wrong%20result\">Report a wrong result</a></footer>\
 </div></body></html>",
         t = esc(title), d = esc(desc), c = esc(canonical), css = CSS,
         robots = if noindex { "<meta name=\"robots\" content=\"noindex,follow\">" } else { "" },
@@ -263,33 +317,43 @@ fn pkg_indexable(p: &Pkg, mode: IndexMode) -> bool {
     mode.allows(verdict) && (has_unique || p.installs.unwrap_or(0) >= 10_000)
 }
 
-fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode) -> (String, bool) {
+/// `lib_urls` maps a library name to its entry on the paginated library index.
+fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTreeMap<String, String>) -> (String, bool) {
     let kind = p.kind;
     let noun = kind.noun();
     let main = p.targets.get(MAIN_TARGET);
     let (verdict, e, w) = main.map(|t| (t.verdict.as_str(), t.errors, t.warnings)).unwrap_or(("unknown", 0, 0));
     let date = p.scanned_at.get(..10).unwrap_or("");
     let name = &p.display;
-    // "{name}" for plugins, "{name} theme" for themes; "{name}" / "the {name} theme" in sentences.
-    let (subject, the_subject) = match kind {
-        Kind::Plugin => (name.clone(), name.clone()),
-        Kind::Theme => (format!("{name} theme"), format!("the {name} theme")),
+    let short = short_name(name);
+    // Short subject for <title>, og:title, JSON-LD names and the meta description.
+    let short_subject = match kind {
+        Kind::Plugin => short.clone(),
+        Kind::Theme => format!("{short} theme"),
+    };
+    // Full name in the H1 and body: "{name}" for plugins, "the {name} theme" for themes.
+    let the_subject = match kind {
+        Kind::Plugin => name.clone(),
+        Kind::Theme => format!("the {name} theme"),
     };
     let es = if e == 1 { "1 error".to_string() } else { format!("{e} errors") };
     let ws = if w == 1 { "1 warning".to_string() } else { format!("{w} warnings") };
-    let title = match verdict {
-        "compatible" => format!("Is {subject} compatible with PHP 8.4? Yes, v{} | LeapCheck", p.version),
-        "issues" => format!("Is {subject} compatible with PHP 8.4? Runs, {ws} | LeapCheck"),
-        "breaks" => format!("Is {subject} compatible with PHP 8.4? {es} found | LeapCheck"),
-        _ => format!("{subject} PHP 8.4 compatibility: not scannable | LeapCheck"),
+    // The question, then a short answer when it still fits in TITLE_MAX characters.
+    let (question, answer) = match verdict {
+        "compatible" => (format!("Is {short_subject} compatible with PHP 8.4?"), format!(" Yes, v{}", p.version)),
+        "issues" => (format!("Is {short_subject} compatible with PHP 8.4?"), format!(" Runs, {ws}")),
+        "breaks" => (format!("Is {short_subject} compatible with PHP 8.4?"), format!(" {es} found")),
+        _ => (format!("{short_subject} PHP 8.4 compatibility"), ": not scannable".to_string()),
     };
+    let full = format!("{question}{answer}");
+    let title = if full.chars().count() <= TITLE_MAX { branded(&full) } else { question };
     let plain = match verdict {
         "compatible" => "no problems found",
         "issues" => "runs, with deprecation warnings",
         "breaks" => "errors found that can stop it working",
         _ => "could not be fully scanned",
     };
-    let desc = format!("{subject} {} on PHP 8.4: {plain}. {es}, {ws} from a static scan on {date}. See files, lines and fixes, plus PHP 8.3 and 8.5.", p.version);
+    let desc = format!("{short_subject} {} on PHP 8.4: {plain}. {es}, {ws} from a static scan on {date}. See files, lines and fixes, plus PHP 8.3 and 8.5.", p.version);
     let index = pkg_indexable(p, mode);
     let canonical = format!("{base}/{}/{}/", kind.dir(), p.slug);
 
@@ -349,7 +413,8 @@ fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode) -> (String, boo
     if !p.components.is_empty() {
         let _ = write!(b, "<h2>Hidden libraries bundled inside</h2><p>{} often ship their own copies of other libraries. Old copies are a common reason sites break during PHP upgrades.</p><div class=\"scroll\"><table><tr><th>Library</th><th>Version</th><th>Location</th><th>Known vulnerabilities</th></tr>", kind.plural_title());
         for (n, v, path, det, vul) in &p.components {
-            let _ = write!(b, "<tr><td><a href=\"/libraries/#{}\">{}</a></td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>", lib_anchor(n), esc(n), esc(v.as_deref().unwrap_or("unknown")), esc(path),
+            let href = lib_urls.get(n).cloned().unwrap_or_else(|| format!("/libraries/#{}", lib_anchor(n)));
+            let _ = write!(b, "<tr><td><a href=\"{}\">{}</a></td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>", esc(&href), esc(n), esc(v.as_deref().unwrap_or("unknown")), esc(path),
                 if *vul > 0 { format!("{vul} (per <a href=\"https://github.com/RetireJS/retire.js\">RetireJS</a> data)") } else if det == "retirejs" { "None known".into() } else { "—".into() });
         }
         let _ = write!(b, "</table></div>");
@@ -377,22 +442,43 @@ fn pkg_page(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode) -> (String, boo
         esc(&p.slug));
     let _ = write!(b, "<p class=\"small\">Not affiliated with the author of {}. Results are generated automatically from the public code of version {}. Last updated {date}.</p>", esc(&the_subject), esc(&p.version));
 
+    let mut app = serde_json::json!({"@type": "SoftwareApplication", "name": short, "softwareVersion": p.version, "applicationCategory": "WebApplication",
+        "url": format!("https://wordpress.org/{}/{}/", kind.dir(), p.slug)});
+    if short != *name {
+        app["alternateName"] = serde_json::json!(name);
+    }
     let jsonld = format!(
         "<script type=\"application/ld+json\">{}</script>",
         serde_json::json!({
             "@context": "https://schema.org",
             "@graph": [
-                {"@type": "WebPage", "name": title, "url": canonical, "dateModified": p.scanned_at,
-                 "about": {"@type": "SoftwareApplication", "name": name, "softwareVersion": p.version, "applicationCategory": "WebApplication",
-                           "url": format!("https://wordpress.org/{}/{}/", kind.dir(), p.slug)}},
+                {"@type": "WebPage", "name": title, "url": canonical, "dateModified": p.scanned_at, "about": app},
                 {"@type": "BreadcrumbList", "itemListElement": [
                     {"@type": "ListItem", "position": 1, "name": "Home", "item": format!("{base}/")},
                     {"@type": "ListItem", "position": 2, "name": kind.plural_title(), "item": format!("{base}/{}/", kind.dir())},
-                    {"@type": "ListItem", "position": 3, "name": name, "item": canonical}]}
+                    {"@type": "ListItem", "position": 3, "name": short, "item": canonical}]}
             ]
         }).to_string().replace('<', "\\u003c")
     );
     (page(&title, &desc, &canonical, !index, &jsonld, &b), index)
+}
+
+/// Previous / numbered / next links for page `n` of `pages`; empty when there is only one page.
+fn pager(n: usize, pages: usize, url: &dyn Fn(usize) -> String) -> String {
+    if pages <= 1 {
+        return String::new();
+    }
+    let mut b = String::from("<nav class=\"small\" aria-label=\"Pages\"><p>");
+    if n > 1 {
+        let _ = write!(b, "<a href=\"{}\" rel=\"prev\">‹ Previous</a> · ", url(n - 1));
+    }
+    let links: Vec<String> = (1..=pages).map(|k| if k == n { format!("<b>{k}</b>") } else { format!("<a href=\"{}\">{k}</a>", url(k)) }).collect();
+    b.push_str(&links.join(" "));
+    if n < pages {
+        let _ = write!(b, " · <a href=\"{}\" rel=\"next\">Next ›</a>", url(n + 1));
+    }
+    b.push_str("</p></nav>");
+    b
 }
 
 /// Directory pages for one kind: `{dir}/index.html` lists the top DIR_PAGE_SIZE packages by
@@ -428,19 +514,8 @@ fn directory_pages(pkgs: &[&Pkg], kind: Kind, base: &str, mode: IndexMode) -> Ve
             }
             let _ = write!(b, "<div class=\"scroll\"><table><tr><th>{}</th><th>Version</th><th>PHP 8.4</th></tr>{rows}</table></div>", kind.title());
         }
-        if pages > 1 {
-            b.push_str("<nav class=\"small\" aria-label=\"Pages\"><p>");
-            if n > 1 {
-                let _ = write!(b, "<a href=\"{}\" rel=\"prev\">‹ Previous</a> · ", url(n - 1));
-            }
-            let links: Vec<String> = (1..=pages).map(|k| if k == n { format!("<b>{k}</b>") } else { format!("<a href=\"{}\">{k}</a>", url(k)) }).collect();
-            b.push_str(&links.join(" "));
-            if n < pages {
-                let _ = write!(b, " · <a href=\"{}\" rel=\"next\">Next ›</a>", url(n + 1));
-            }
-            b.push_str("</p></nav>");
-        }
-        let t = if n > 1 { format!("{title}, page {n} | LeapCheck") } else { format!("{title} | LeapCheck") };
+        b.push_str(&pager(n, pages, &url));
+        let t = if n > 1 { branded(&format!("{title}, page {n}")) } else { branded(title) };
         let file = if n == 1 { format!("{}/index.html", kind.dir()) } else { format!("{}/page/{n}/index.html", kind.dir()) };
         out.push((file, url(n), page(&t, desc, &format!("{base}{}", url(n)), !mode.directories(), "", &b)));
     }
@@ -767,7 +842,29 @@ struct LibVersion {
     vuln_checked: bool, // true when the version was matched against RetireJS data
 }
 
-fn library_page(pkgs: &[Pkg], base: &str) -> (String, bool) {
+/// Split items into consecutive pages: a page closes before the item that would take its total
+/// weight over `budget` or its item count over `max_items`. Every page holds at least one item.
+fn paginate_by_weight(weights: &[usize], budget: usize, max_items: usize) -> Vec<std::ops::Range<usize>> {
+    let mut pages = vec![];
+    let (mut start, mut sum) = (0, 0);
+    for (i, w) in weights.iter().enumerate() {
+        if i > start && (sum + w > budget || i - start >= max_items) {
+            pages.push(start..i);
+            start = i;
+            sum = 0;
+        }
+        sum += w;
+    }
+    if start < weights.len() {
+        pages.push(start..weights.len());
+    }
+    pages
+}
+
+/// The library index, paginated by size: `libraries/index.html` holds the most widely bundled
+/// libraries, `libraries/page/{n}/index.html` the rest. Returns the pages as (file path, site path,
+/// html), whether they are indexable, and each library's URL (page + anchor) for package pages.
+fn library_pages(pkgs: &[Pkg], base: &str) -> (Vec<(String, String, String)>, bool, BTreeMap<String, String>) {
     let mut libs: BTreeMap<String, BTreeMap<String, LibVersion>> = BTreeMap::new();
     for p in pkgs {
         for (n, v, _path, det, vul) in &p.components {
@@ -786,44 +883,65 @@ fn library_page(pkgs: &[Pkg], base: &str) -> (String, bool) {
     order.sort_by(|a, b| plugin_count(b.1).cmp(&plugin_count(a.1)).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
     let with_vulns = libs.values().filter(|vs| vs.values().any(|lv| lv.vulns > 0)).count();
     let index = n_plugins >= LIBRARY_INDEX_MIN_PLUGINS;
-    let canonical = format!("{base}/libraries/");
 
-    let mut b = String::new();
-    let _ = write!(b, "<p class=\"small\"><a href=\"/\">Home</a> › Libraries</p><h1>Hidden libraries inside WordPress plugins and themes</h1>\
+    // Page weight: one per library plus one per package link it lists.
+    let weights: Vec<usize> = order.iter().map(|(_, vs)| 1 + vs.values().map(|lv| lv.plugins.len()).sum::<usize>()).collect();
+    let ranges = if order.is_empty() { vec![0..0] } else { paginate_by_weight(&weights, LIB_PAGE_LINKS, DIR_PAGE_SIZE) };
+    let pages = ranges.len();
+    let url = |n: usize| if n == 1 { "/libraries/".to_string() } else { format!("/libraries/page/{n}/") };
+    let mut lib_urls = BTreeMap::new();
+    let mut out = vec![];
+    for (i, range) in ranges.iter().enumerate() {
+        let n = i + 1;
+        let mut b = String::new();
+        if n == 1 {
+            b.push_str("<p class=\"small\"><a href=\"/\">Home</a> › Libraries</p>");
+        } else {
+            let _ = write!(b, "<p class=\"small\"><a href=\"/\">Home</a> › <a href=\"/libraries/\">Libraries</a> › Page {n}</p>");
+        }
+        let _ = write!(b, "<h1>Hidden libraries inside WordPress plugins and themes{}</h1>\
 <p class=\"lead\">Plugins and themes often ship their own copies of other libraries. Old copies are a common reason sites break during PHP upgrades, and some carry known vulnerabilities. \
 We found <b>{}</b> different libraries bundled in the latest scanned version of {scanned}; <b>{with_vulns}</b> of them have at least one copy with known vulnerabilities.</p>\
 <p class=\"small\">Found by package manifests, file signatures and <a href=\"https://github.com/RetireJS/retire.js\">RetireJS</a> open data. Vulnerability counts come from RetireJS data and are only available for JavaScript libraries; no count shown means not checked, not “safe”. <a href=\"/about/how-we-scan/\">How we scan</a></p>",
-        libs.len());
-    if libs.is_empty() {
-        b.push_str("<p>No bundled libraries found yet.</p>");
-    } else {
-        // One block per library (readable on phones), one line per version seen.
-        for (name, versions) in &order {
-            let mut vs: Vec<(&String, &LibVersion)> = versions.iter().collect();
-            vs.sort_by(|a, b| crate::detect::ver_cmp(b.0, a.0));
-            let (pc, tc) = (kind_count(versions, Kind::Plugin), kind_count(versions, Kind::Theme));
-            let by = match (pc, tc) {
-                (p, 0) => format!("{p} plugin{}", if p == 1 { "" } else { "s" }),
-                (0, t) => format!("{t} theme{}", if t == 1 { "" } else { "s" }),
-                (p, t) => format!("{p} plugin{} and {t} theme{}", if p == 1 { "" } else { "s" }, if t == 1 { "" } else { "s" }),
-            };
-            let _ = write!(b, "<section class=\"lib\" id=\"{}\"><h3>{}</h3><p class=\"small\">Bundled by {by}, {} version{} seen</p><ul>",
-                lib_anchor(name), esc(name), vs.len(), if vs.len() == 1 { "" } else { "s" });
-            for (v, lv) in &vs {
-                let plugins: Vec<String> = lv.plugins.iter().map(|((k, s), d)| format!("<a href=\"/{}/{}/\">{}</a>{}", k.dir(), esc(s), esc(d),
-                    if *k == Kind::Theme { " <span class=\"small\">(theme)</span>" } else { "" })).collect();
-                let vul = if lv.vulns > 0 {
-                    format!(" <span class=\"chip bad\">{} known vulnerabilit{}</span>", lv.vulns, if lv.vulns == 1 { "y" } else { "ies" })
-                } else if lv.vuln_checked { " <span class=\"small\">(no known vulnerabilities)</span>".into() } else { String::new() };
-                let _ = write!(b, "<li><b>Version {}</b>: {}{vul}</li>", esc(v), plugins.join(", "));
+            if n > 1 { format!(", page {n}") } else { String::new() }, libs.len());
+        if libs.is_empty() {
+            b.push_str("<p>No bundled libraries found yet.</p>");
+        } else {
+            if pages > 1 {
+                let _ = write!(b, "<p class=\"small\">Sorted by how many plugins and themes bundle them. Showing libraries {}–{} of {}.</p>", range.start + 1, range.end, libs.len());
             }
-            b.push_str("</ul></section>");
+            // One block per library (readable on phones), one line per version seen.
+            for (name, versions) in &order[range.clone()] {
+                lib_urls.insert((*name).clone(), format!("{}#{}", url(n), lib_anchor(name)));
+                let mut vs: Vec<(&String, &LibVersion)> = versions.iter().collect();
+                vs.sort_by(|a, b| crate::detect::ver_cmp(b.0, a.0));
+                let (pc, tc) = (kind_count(versions, Kind::Plugin), kind_count(versions, Kind::Theme));
+                let by = match (pc, tc) {
+                    (p, 0) => format!("{p} plugin{}", if p == 1 { "" } else { "s" }),
+                    (0, t) => format!("{t} theme{}", if t == 1 { "" } else { "s" }),
+                    (p, t) => format!("{p} plugin{} and {t} theme{}", if p == 1 { "" } else { "s" }, if t == 1 { "" } else { "s" }),
+                };
+                let _ = write!(b, "<section class=\"lib\" id=\"{}\"><h3>{}</h3><p class=\"small\">Bundled by {by}, {} version{} seen</p><ul>",
+                    lib_anchor(name), esc(name), vs.len(), if vs.len() == 1 { "" } else { "s" });
+                for (v, lv) in &vs {
+                    let plugins: Vec<String> = lv.plugins.iter().map(|((k, s), d)| format!("<a href=\"/{}/{}/\">{}</a>{}", k.dir(), esc(s), esc(d),
+                        if *k == Kind::Theme { " <span class=\"small\">(theme)</span>" } else { "" })).collect();
+                    let vul = if lv.vulns > 0 {
+                        format!(" <span class=\"chip bad\">{} known vulnerabilit{}</span>", lv.vulns, if lv.vulns == 1 { "y" } else { "ies" })
+                    } else if lv.vuln_checked { " <span class=\"small\">(no known vulnerabilities)</span>".into() } else { String::new() };
+                    let _ = write!(b, "<li><b>Version {}</b>: {}{vul}</li>", esc(v), plugins.join(", "));
+                }
+                b.push_str("</ul></section>");
+            }
         }
+        b.push_str(&pager(n, pages, &url));
+        let _ = write!(b, "<p class=\"small\">Library names are as detected and may be trademarks of their owners. A library listed here is not necessarily used in a vulnerable way by the plugin or theme.</p>");
+        let title = if n == 1 { "Hidden libraries in WordPress plugins and themes | LeapCheck".to_string() } else { format!("Hidden libraries in WordPress plugins, page {n} | LeapCheck") };
+        let desc = format!("{} libraries found bundled inside {scanned} scanned on WordPress.org, with versions, which packages ship them and known vulnerabilities.", libs.len());
+        let file = if n == 1 { "libraries/index.html".to_string() } else { format!("libraries/page/{n}/index.html") };
+        out.push((file, url(n), page(&title, &desc, &format!("{base}{}", url(n)), !index, "", &b)));
     }
-    let _ = write!(b, "<p class=\"small\">Library names are as detected and may be trademarks of their owners. A library listed here is not necessarily used in a vulnerable way by the plugin or theme.</p>");
-    let title = "Hidden libraries bundled in WordPress plugins and themes | LeapCheck";
-    let desc = format!("{} libraries found bundled inside {scanned} scanned on WordPress.org, with versions, which packages ship them and known vulnerabilities.", libs.len());
-    (page(title, &desc, &canonical, !index, "", &b), index)
+    (out, index, lib_urls)
 }
 
 fn write(out: &Path, rel: &str, content: &str) -> Result<()> {
@@ -845,7 +963,10 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
     let mut pkgs = load(out)?;
     pkgs.sort_by(|a, b| b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)).then(a.slug.cmp(&b.slug)).then(a.kind.cmp(&b.kind)));
     let mut n = 0;
-    let mut sitemap = vec![(format!("{base}/"), String::new()), (format!("{base}/about/how-we-scan/"), String::new())];
+    let today = build_date();
+    let mut sitemap = vec![(format!("{base}/"), today.clone()), (format!("{base}/about/how-we-scan/"), today.clone())];
+    // Library index first: package pages link to each library's page.
+    let (lib_pages, lib_index, lib_urls) = library_pages(&pkgs, base);
     for kind in Kind::ALL {
         let of_kind: Vec<&Pkg> = pkgs.iter().filter(|p| p.kind == kind).collect();
         // Directory pages (paginated), indexable only when every verdict class is.
@@ -853,11 +974,11 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
             write(out, &file, &html)?;
             n += 1;
             if mode.directories() {
-                sitemap.push((format!("{base}{url}"), String::new()));
+                sitemap.push((format!("{base}{url}"), today.clone()));
             }
         }
         for p in &of_kind {
-            let (html, index) = pkg_page(p, &fixes, base, mode);
+            let (html, index) = pkg_page(p, &fixes, base, mode, &lib_urls);
             write(out, &format!("{}/{}/index.html", kind.dir(), p.slug), &html)?;
             n += 1;
             if index {
@@ -872,7 +993,8 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
     for g in &guides {
         write(out, &format!("guides/{}/index.html", g.slug), &guide_page(g, base))?;
         n += 1;
-        sitemap.push((format!("{base}/guides/{}/", g.slug), iso_date(&g.updated)));
+        let d = iso_date(&g.updated);
+        sitemap.push((format!("{base}/guides/{}/", g.slug), if d.is_empty() { today.clone() } else { d }));
         let _ = write!(glist, "<li><a href=\"/guides/{}/\"><b>{}</b></a>{}</li>", esc(&g.slug), esc(&g.h1),
             if g.description.is_empty() { String::new() } else { format!("<br><span class=\"small\">{}</span>", esc(&g.description)) });
     }
@@ -884,15 +1006,18 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
     write(out, "guides/index.html", &page("PHP upgrade guides for WordPress sites | LeapCheck", "Plain-language guides to PHP 8.2 end of life and upgrading your WordPress site to PHP 8.3, 8.4 and 8.5 safely.", &format!("{base}/guides/"), guides.is_empty(), "", &gbody))?;
     n += 1;
     if !guides.is_empty() {
-        sitemap.push((format!("{base}/guides/"), String::new()));
+        // The guide list changes when a guide does: its newest guide date, else the build date.
+        let newest = guides.iter().map(|g| iso_date(&g.updated)).max().filter(|d| !d.is_empty()).unwrap_or_else(|| today.clone());
+        sitemap.push((format!("{base}/guides/"), newest));
     }
 
-    // Library index
-    let (lib_html, lib_index) = library_page(&pkgs, base);
-    write(out, "libraries/index.html", &lib_html)?;
-    n += 1;
-    if lib_index {
-        sitemap.push((format!("{base}/libraries/"), String::new()));
+    // Library index (paginated)
+    for (file, url, html) in &lib_pages {
+        write(out, file, html)?;
+        n += 1;
+        if lib_index {
+            sitemap.push((format!("{base}{url}"), today.clone()));
+        }
     }
 
     // Home
@@ -922,11 +1047,20 @@ fn generate_with(rules: &Path, out: &Path, base: &str, mode: IndexMode) -> Resul
 (function(){{var d=new Date("{DEADLINE}"),el=document.getElementById("cd");function t(){{var s=Math.max(0,(d-new Date())/1000|0);el.textContent=s?Math.floor(s/86400)+" days "+Math.floor(s%86400/3600)+" hours":"Support has ended";}}t();setInterval(t,60000);
 var q=document.getElementById("q"),r=document.getElementById("res"),tm;q.addEventListener("input",function(){{clearTimeout(tm);tm=setTimeout(go,300);}});
 function go(){{var s=q.value.trim().toLowerCase();if(!/^[a-z0-9][a-z0-9-]{{0,199}}$/.test(s)){{r.textContent="";return;}}
-fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 0;return x.json();}}).then(function(i){{r.innerHTML='Found: <a href="/plugins/'+s+'/">'+s+' (version '+i.latest+')</a>';}}).catch(function(){{r.textContent="Not in our database yet. Popular plugins are added first; check back soon.";}});}}}})();
+fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 0;return x.json();}}).then(function(i){{var a=document.createElement("a");a.setAttribute("href","/plugins/"+s+"/");a.textContent=s+" (version "+i.latest+")";r.textContent="Found: ";r.appendChild(a);}}).catch(function(){{r.textContent="Not in our database yet. Popular plugins are added first; check back soon.";}});}}}})();
 </script>"#,
         eol = eol_guide(&guides).map(|g| format!("<p class=\"small\"><a href=\"/guides/{}/\">What PHP 8.2 end of life means for your site</a></p>", esc(&g.slug))).unwrap_or_default(),
         sp = summary(Kind::Plugin), st = summary(Kind::Theme));
-    write(out, "index.html", &page("Will your WordPress site break on PHP 8.4? | LeapCheck", "Check which plugins break on PHP 8.3, 8.4 and 8.5 before PHP 8.2 support ends on 31 Dec 2026. Free, automated, open source.", &format!("{base}/"), false, "", &home))?;
+    let site_ld = format!("<script type=\"application/ld+json\">{}</script>", serde_json::json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "WebSite", "@id": format!("{base}/#website"), "name": "LeapCheck", "url": format!("{base}/"),
+             "publisher": {"@id": format!("{base}/#organization")}},
+            {"@type": "Organization", "@id": format!("{base}/#organization"), "name": "LeapCheck", "url": format!("{base}/"),
+             "sameAs": [REPO_URL]}
+        ]
+    }).to_string().replace('<', "\\u003c"));
+    write(out, "index.html", &page("Will your WordPress site break on PHP 8.4? | LeapCheck", "Check which plugins break on PHP 8.3, 8.4 and 8.5 before PHP 8.2 support ends on 31 Dec 2026. Free, automated, open source.", &format!("{base}/"), false, &site_ld, &home))?;
     n += 1;
 
     let about = r#"<h1>How we scan</h1>
@@ -937,15 +1071,15 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
 <li><b>Server requirements</b>: PHP extensions the code appears to use.</li></ul>
 <h2>Verdicts</h2><ul><li>✅ <b>Compatible</b>: nothing known to break or be deprecated.</li><li>⚠️ <b>Runs, with warnings</b>: deprecated features only.</li><li>❌ <b>Errors found</b>: removed or changed features that can stop code working.</li><li>❓ <b>Not scannable</b>: encoded or unreadable code.</li></ul>
 <h2>Limits</h2><p>Static analysis can't see code that is generated while running, <code>eval</code>, or encoded files, and it can't find a plugin's own logic bugs. A clean result is not a guarantee: always test upgrades on a staging copy first.</p>
-<h2>Freshness and corrections</h2><p>New plugin versions are re-scanned automatically. Every result records the engine and rule versions that produced it. If a result looks wrong, <a href="https://github.com/agkartikey575/leapcheck/issues/new?title=Wrong%20result">report it</a>; plugin authors can request a re-scan the same way.</p>
-<h2>Open source</h2><p>The scanner is open source: <a href="https://github.com/agkartikey575/leapcheck">github.com/agkartikey575/leapcheck</a>.</p>"#;
+<h2>Freshness and corrections</h2><p>New plugin versions are re-scanned automatically. Every result records the engine and rule versions that produced it. If a result looks wrong, <a href="https://github.com/infinityman11/leapcheck/issues/new?title=Wrong%20result">report it</a>; plugin authors can request a re-scan the same way.</p>
+<h2>Open source</h2><p>The scanner is open source: <a href="https://github.com/infinityman11/leapcheck">github.com/infinityman11/leapcheck</a>.</p>"#;
     write(out, "about/how-we-scan/index.html", &page("How LeapCheck scans plugins for PHP compatibility", "Methodology, verdicts and limits of LeapCheck's automated PHP compatibility scans.", &format!("{base}/about/how-we-scan/"), false, "", about))?;
     n += 1;
 
     let get = r#"<h1>Get the free LeapCheck plugin</h1>
 <p class="lead">Check every plugin and theme on your WordPress site against PHP 8.3, 8.4 and 8.5 in seconds. Free, and it sends no site data.</p>
 <div class="card"><b>Download</b><p><a class="cta" href="/download/leapcheck-latest.zip">Download LeapCheck (.zip)</a></p>
-<p class="small">The plugin is currently in review for the WordPress.org plugin directory. Until it's listed there, install it from this download. It's the same code, open source on <a href="https://github.com/agkartikey575/leapcheck">GitHub</a>.</p></div>
+<p class="small">The plugin is currently in review for the WordPress.org plugin directory. Until it's listed there, install it from this download. It's the same code, open source on <a href="https://github.com/infinityman11/leapcheck">GitHub</a>.</p></div>
 <h2>How to install</h2><ol>
 <li>In your WordPress admin, go to <b>Plugins → Add New → Upload Plugin</b>.</li>
 <li>Choose the downloaded <code>.zip</code> file and click <b>Install Now</b>, then <b>Activate</b>.</li>
@@ -957,7 +1091,7 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
 <li>Results come from automated static analysis: a strong guide, not a guarantee. Always test an upgrade on a staging copy first.</li></ul>"#;
     write(out, "get/index.html", &page("Get the free LeapCheck plugin | LeapCheck", "Download the free LeapCheck WordPress plugin: check every plugin and theme on your site against PHP 8.3, 8.4 and 8.5.", &format!("{base}/get/"), false, "", get))?;
     n += 1;
-    sitemap.push((format!("{base}/get/"), String::new()));
+    sitemap.push((format!("{base}/get/"), today.clone()));
 
     let privacy = r#"<h1>Privacy</h1><p class="small">Last updated: 16 November 2026</p>
 <h2>The short version</h2><ul>
@@ -965,7 +1099,7 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
 <li>The LeapCheck plugin does nothing online until you click its consent button.</li>
 <li>After that, it downloads public result files from this website, one per plugin version. Like any website visit, our hosting provider briefly sees your server's IP address. We don't keep a database of who asked for what.</li>
 <li>This website uses <b>no cookies, no analytics and no advertising trackers</b>.</li></ul>
-<h2>Who we are</h2><p>LeapCheck is an open-source project maintained on GitHub at <a href="https://github.com/agkartikey575/leapcheck">github.com/agkartikey575/leapcheck</a>. For privacy questions, contact the maintainer privately through GitHub.</p>
+<h2>Who we are</h2><p>LeapCheck is an open-source project maintained on GitHub at <a href="https://github.com/infinityman11/leapcheck">github.com/infinityman11/leapcheck</a>. For privacy questions, contact the maintainer privately through GitHub.</p>
 <h2>The WordPress plugin</h2><p>To build your report, the plugin reads, on your own server, only the names (slugs) and version numbers of your installed plugins and themes, and your PHP version. Nothing else: no posts, pages, users, orders, emails or settings.</p>
 <p>After you opt in, it requests public files such as <code>/v1/wordpress-plugin/contact-form-7/5.1.json</code>. Each request contains only the slug and version in the address, your server's IP address (which every internet request carries) and a generic label <code>LeapCheck/version</code>. The plugin deliberately replaces WordPress's default request label, which would contain your site's address. We do not receive or store the list of plugins you have.</p>
 <p>You can turn checking off at any time on the plugin's page (Tools → LeapCheck), which also deletes cached results. Deleting the plugin removes all its settings. If a plugin is not in our database, the plugin says so; it never uploads that plugin's code.</p>
@@ -974,7 +1108,7 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
 <h2>Changes</h2><p>We will update this page before we change what data we process, including before any accounts or paid plans launch. The plugin will ask you again before any new data leaves your site.</p>"#;
     write(out, "privacy/index.html", &page("Privacy | LeapCheck", "LeapCheck collects no site data: no cookies, no analytics, and the plugin only fetches public files after you opt in.", &format!("{base}/privacy/"), false, "", privacy))?;
     n += 1;
-    sitemap.push((format!("{base}/privacy/"), String::new()));
+    sitemap.push((format!("{base}/privacy/"), PRIVACY_UPDATED.to_string()));
 
     let mut sm = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
     for (u, lm) in &sitemap {
@@ -1110,7 +1244,7 @@ mod tests {
                 assert!(!idx(&unk, m), "unknown verdicts are never indexable");
                 assert!(!idx(&thin, m));
                 // The robots tag agrees with the decision.
-                let (html, i) = pkg_page(&bad, &[], "https://x.test", m);
+                let (html, i) = pkg_page(&bad, &[], "https://x.test", m, &BTreeMap::new());
                 assert_eq!(html.contains("noindex"), !i);
             }
             assert!(idx(&popular, IndexMode::Compatible));
@@ -1129,7 +1263,10 @@ mod tests {
         assert!(plugin.contains("Is Shared Plugin compatible with PHP 8.4?"));
         assert!(!plugin.contains("wordpress-theme") && !plugin.contains("wordpress.org/themes/") && !plugin.contains("Shared Theme"));
 
-        assert!(theme.contains("<title>Is Shared Theme theme compatible with PHP 8.4? 1 error found | LeapCheck</title>"));
+        assert!(theme.contains("<title>Is Shared Theme theme compatible with PHP 8.4? 1 error found</title>"));
+        assert!(plugin.contains("<title>Is Shared Plugin compatible with PHP 8.4? Yes, v2.0</title>"));
+        // Package pages link to the library's entry on the library index.
+        assert!(plugin.contains("<a href=\"/libraries/#lib-jquery\">jQuery</a>"));
         assert!(theme.contains("<h1>Is the Shared Theme theme compatible with PHP 8.4?</h1>"));
         assert!(theme.contains("<a href=\"/\">Home</a> › <a href=\"/themes/\">Themes</a> › Shared Theme"));
         assert!(theme.contains("href=\"/v1/wordpress-theme/shared/1.1.json\""));
@@ -1154,7 +1291,16 @@ mod tests {
         let home = read(&out, "index.html");
         assert!(home.contains("1 plugins and 1 themes scanned for PHP 8.4"));
         assert!(home.contains("<a href=\"/themes/\">Themes</a>") && home.contains("See all theme results"));
+        assert!(!home.contains("href=\"/plugins/'"), "no fake crawlable href in the search script");
+        let ld = home.split("<script type=\"application/ld+json\">").nth(1).and_then(|r| r.split("</script>").next()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(ld).unwrap();
+        assert_eq!(v["@graph"][0]["@type"], "WebSite");
+        assert_eq!(v["@graph"][0]["url"], "https://x.test/");
+        assert_eq!(v["@graph"][1]["@type"], "Organization");
+        assert_eq!(v["@graph"][1]["sameAs"][0], REPO_URL);
         let libs = read(&out, "libraries/index.html");
+        assert!(!out.join("libraries/page/2").exists(), "one small library page");
+        assert!(!libs.contains("aria-label=\"Pages\""));
         assert!(libs.contains("<a href=\"/themes/shared/\">Shared Theme</a>") && libs.contains("<a href=\"/plugins/shared/\">Shared Plugin</a>"));
         assert!(libs.contains("Bundled by 1 plugin and 1 theme"));
         // Existing static files are still written.
@@ -1195,14 +1341,15 @@ mod tests {
         let mut p = synthetic(Kind::Theme, "evil", "compatible", 50_000, true);
         p.display = evil.into();
         p.version = "1.0\"><img src=x onerror=alert(1)>".into();
-        let (html, _) = pkg_page(&p, &[], "https://x.test", IndexMode::All);
+        let (html, _) = pkg_page(&p, &[], "https://x.test", IndexMode::All, &BTreeMap::new());
         assert!(!html.contains("<script>alert"));
         assert!(!html.contains("<img src=x"));
         assert!(!html.contains("<b>\"") && !html.contains(" & <b>"));
         assert_eq!(html.matches("</script>").count(), 1, "only the JSON-LD block closes a script");
         let ld = html.split("<script type=\"application/ld+json\">").nth(1).and_then(|r| r.split("</script>").next()).unwrap();
         let v: serde_json::Value = serde_json::from_str(ld).expect("JSON-LD stays valid JSON");
-        assert_eq!(v["@graph"][0]["about"]["name"], evil);
+        assert_eq!(v["@graph"][0]["about"]["alternateName"], evil);
+        assert!(evil.starts_with(v["@graph"][0]["about"]["name"].as_str().unwrap().trim_end_matches('…')));
         assert!(html.contains("Is the Evil&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39; &amp; &lt;b&gt; theme compatible"));
         let dir = directory_pages(&[&p], Kind::Theme, "https://x.test", IndexMode::All);
         assert!(!dir[0].2.contains("<script>alert"));
@@ -1254,6 +1401,88 @@ mod tests {
     }
 
     #[test]
+    fn short_names() {
+        assert_eq!(short_name("FastPixel Cache – Optimize Page Speed: Compress Images, Minify, Clean Database & CDN"), "FastPixel Cache");
+        assert_eq!(short_name("Yoast SEO"), "Yoast SEO");
+        assert_eq!(short_name("WPForms — Easy Form Builder"), "WPForms");
+        assert_eq!(short_name("Akismet Anti-spam: Spam Protection"), "Akismet Anti-spam");
+        assert_eq!(short_name("Site Kit by Google - Analytics"), "Site Kit by Google");
+        assert_eq!(short_name("Foo | Bar"), "Foo");
+        assert_eq!(short_name("Contact Form 7"), "Contact Form 7");
+        assert_eq!(short_name("Anti-Malware Security"), "Anti-Malware Security", "hyphen without spaces is not a separator");
+        // Earliest separator wins; leading separators fall back to the full name.
+        assert_eq!(short_name("A: B – C"), "A");
+        assert_eq!(short_name(" – Odd"), "– Odd");
+        // No separator but long: cut on a word boundary, marked as shortened.
+        let long = short_name("Ultimate Addons for Elementor Page Builder and More Widgets");
+        assert_eq!(long, "Ultimate Addons for Elementor Page…");
+        assert!(long.chars().count() <= SHORT_NAME_MAX + 1);
+        assert_eq!(short_name(&"x".repeat(50)).chars().count(), SHORT_NAME_MAX + 1);
+        assert_eq!(short_name("Ünïcödé Plugin Name With Many Long Words Inside"), "Ünïcödé Plugin Name With Many Long…");
+        // Titles keep the brand only when it fits.
+        assert_eq!(branded("Short"), "Short | LeapCheck");
+        assert_eq!(branded(&"y".repeat(50)), "y".repeat(50));
+        let mut p = synthetic(Kind::Plugin, "fastpixel", "compatible", 50_000, true);
+        p.display = "FastPixel Cache – Optimize Page Speed: Compress Images, Minify, Clean Database & CDN".into();
+        p.version = "2.2.0".into();
+        let (html, _) = pkg_page(&p, &[], "https://x.test", IndexMode::All, &BTreeMap::new());
+        assert!(html.contains("<title>Is FastPixel Cache compatible with PHP 8.4? Yes, v2.2.0</title>"));
+        assert!(html.contains("<meta property=\"og:title\" content=\"Is FastPixel Cache compatible with PHP 8.4? Yes, v2.2.0\">"));
+        p.display = "Booking for Appointments and Events Calendar – Amelia".into();
+        let (long, _) = pkg_page(&p, &[], "https://x.test", IndexMode::All, &BTreeMap::new());
+        assert!(long.contains("<title>Is Booking for Appointments and Events… compatible with PHP 8.4?</title>"), "answer dropped when too long");
+        assert!(long.contains("<h1>Is Booking for Appointments and Events Calendar – Amelia compatible with PHP 8.4?</h1>"));
+        assert!(html.contains("<h1>Is FastPixel Cache – Optimize Page Speed: Compress Images, Minify, Clean Database &amp; CDN compatible with PHP 8.4?</h1>"));
+    }
+
+    #[test]
+    fn weight_pagination() {
+        assert_eq!(paginate_by_weight(&[], 10, 5), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(paginate_by_weight(&[3, 3, 3, 3], 6, 100), [0..2, 2..4]);
+        assert_eq!(paginate_by_weight(&[50, 1, 1], 10, 100), [0..1, 1..3], "an oversized item gets its own page");
+        assert_eq!(paginate_by_weight(&[1; 7], 100, 3), [0..3, 3..6, 6..7]);
+    }
+
+    #[test]
+    fn libraries_are_paginated() {
+        // 30 libraries; library i is bundled by 100 packages (weight 101 per library), so a page
+        // holds 14 libraries (14 * 101 <= LIB_PAGE_LINKS < 15 * 101).
+        let mut pkgs: Vec<Pkg> = (0..100).map(|i| synthetic(Kind::Plugin, &format!("p{i:03}"), "compatible", 1000, false)).collect();
+        for p in &mut pkgs {
+            p.components = (0..30).map(|l| (format!("lib{l:02}"), Some("1.0".into()), "x".into(), "signature".into(), 0)).collect();
+        }
+        let (pages, index, urls) = library_pages(&pkgs, "https://x.test");
+        assert!(index);
+        let files: Vec<&str> = pages.iter().map(|(f, _, _)| f.as_str()).collect();
+        assert_eq!(files, ["libraries/index.html", "libraries/page/2/index.html", "libraries/page/3/index.html"]);
+        let sections = |h: &str| h.matches("<section class=\"lib\"").count();
+        assert_eq!(pages.iter().map(|(_, _, h)| sections(h)).collect::<Vec<_>>(), [14, 14, 2]);
+        assert!(pages[1].2.contains("<link rel=\"canonical\" href=\"https://x.test/libraries/page/2/\">"));
+        assert!(pages[0].2.contains("<link rel=\"canonical\" href=\"https://x.test/libraries/\">"));
+        assert!(pages[0].2.contains("rel=\"next\"") && pages[2].2.contains("rel=\"prev\""));
+        assert!(pages[1].2.contains("Showing libraries 15–28 of 30"));
+        assert_eq!(urls["lib00"], "/libraries/#lib-lib00");
+        assert_eq!(urls["lib14"], "/libraries/page/2/#lib-lib14");
+        assert_eq!(urls["lib29"], "/libraries/page/3/#lib-lib29");
+        assert!(pages[2].2.contains("id=\"lib-lib29\""));
+        // Generated site: every library page is written and listed in the sitemap, and package
+        // pages link to the right page.
+        let out = tmp_out("libs");
+        for i in 0..100 {
+            fixture(&out, Kind::Plugin, &format!("p{i:03}"), &format!("P{i}"), "1.0", "compatible", 1000);
+        }
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::Compatible).unwrap();
+        let sm = read(&out, "sitemap.xml");
+        assert!(sm.contains("<loc>https://x.test/libraries/</loc>"));
+        assert!(!out.join("libraries/page/2").exists());
+        let _ = std::fs::remove_dir_all(&out);
+        // Empty dataset: one page.
+        let (pages, index, _) = library_pages(&[], "https://x.test");
+        assert_eq!(pages.len(), 1);
+        assert!(!index && pages[0].2.contains("No bundled libraries found yet.") && pages[0].2.contains("noindex"));
+    }
+
+    #[test]
     fn generated_pagination_files_and_sitemap() {
         let out = tmp_out("pages");
         for i in 0..501 {
@@ -1263,7 +1492,11 @@ mod tests {
         assert!(out.join("themes/page/2/index.html").is_file());
         assert!(!out.join("themes/page/3/index.html").exists());
         assert!(read(&out, "themes/page/2/index.html").contains("/themes/t500/"));
-        assert!(read(&out, "sitemap.xml").contains("<loc>https://x.test/themes/page/2/</loc>"));
+        let sm = read(&out, "sitemap.xml");
+        assert!(sm.contains("<loc>https://x.test/themes/page/2/</loc>"));
+        // Every sitemap entry carries a lastmod.
+        assert!(sm.lines().filter(|l| l.starts_with("<url>")).all(|l| l.contains("<lastmod>")), "{sm}");
+        assert!(sm.contains("<url><loc>https://x.test/privacy/</loc><lastmod>2026-11-16</lastmod></url>"));
         let _ = std::fs::remove_dir_all(&out);
     }
 }
