@@ -28,8 +28,26 @@ numbers) are recorded; no WordPress code is copied.
 
 Public plugin and theme slugs and install-count bands, read from the WordPress.org API
 (`https://api.wordpress.org/plugins/info/1.2/`, `https://api.wordpress.org/themes/info/1.2/`).
-These are factual identifiers. No personal data. Python package lists (when added) contain only public
-package names from PyPI.
+These are factual identifiers. No personal data.
+
+### PyPI package list (`lists/top-pypi.json`)
+
+- Contents: the 2,000 most-downloaded PyPI project names and their order (rank). Names are public,
+  factual identifiers; **download counts are deliberately not stored**.
+- Order taken from the monthly dump `https://hugovk.github.io/top-pypi-packages/top-pypi-packages.min.json`
+  (project `hugovk/top-pypi-packages`, built from the public ClickHouse PyPI downloads dataset), file dated
+  2026-11-01.
+- Licence: **none stated.** Checked 2026-11-29: the repository page shows no licence file and no licence in
+  its metadata, and the README names none. Because of that we keep only names and order (facts), not the
+  dataset's figures. Fallback if this route is ever questioned: derive the order from PyPI's own public
+  download dataset (Google BigQuery `bigquery-public-data.pypi`, documented at
+  https://docs.pypi.org/api/bigquery/) or from the ClickHouse public dataset directly.
+
+### Python standard-library rule data (`engine/rules/python-stdlib.json`)
+
+Our own data: module and function names and the Python versions that deprecated or removed them, taken from
+the official "What's New in Python" pages (https://docs.python.org/3/whatsnew/) and PEP 594 / PEP 632. Only
+facts and our own wording; no Python documentation text is copied.
 
 ## 2. Tools run as separate programs (not linked, not redistributed here)
 
@@ -66,6 +84,7 @@ under MIT or Apache-2.0. Generate the full licence texts for a binary release wi
 | MIT OR Zlib OR Apache-2.0 | miniz_oxide |
 | 0BSD OR MIT OR Apache-2.0 | adler2 |
 | BSD-2-Clause OR Apache-2.0 OR MIT | zerocopy, zerocopy-derive |
+| MIT OR Apache-2.0 (added for PyPI sdists) | tar, filetime |
 | Unlicense OR MIT | aho-corasick, memchr, same-file, walkdir, winapi-util |
 | Apache-2.0 OR ISC OR MIT | rustls, rustls-native-certs, rustls-pemfile |
 | MIT | generic-array, libsqlite3-sys, schannel, simd-adler32, strsim, zip, zmij |
@@ -102,7 +121,7 @@ cargo about generate --manifest-path engine/Cargo.toml about.hbs > THIRD_PARTY_L
 | Source | What we use | Terms |
 |---|---|---|
 | WordPress.org plugin and theme directories | Public package zips (`downloads.wordpress.org`) and the public info API (`api.wordpress.org/*/info/1.2/`): slug, version list, download link, install-count band | Code in the directory is GPL-2.0-or-later or GPL-compatible (directory guideline 1). The API has no published terms of use; we request at low volume, cache results and skip packages already scanned. |
-| PyPI (planned) | Public package metadata (JSON API) and published distribution files | PyPI Terms of Service and Acceptable Use Policy (https://policies.python.org/pypi.org/Terms-of-Service/, https://policies.python.org/pypi.org/Acceptable-Use-Policy/): no excessive automated bulk activity. Each package keeps its own licence. |
+| PyPI | Public package metadata (JSON API, `pypi.org/pypi/{name}/json`) and published distribution files (`files.pythonhosted.org`), downloaded and read, never installed or run | PyPI Terms of Use and Acceptable Use Policy (https://policies.python.org/pypi.org/Terms-of-Use/, https://policies.python.org/pypi.org/Acceptable-Use-Policy/). **UNVERIFIED:** the policy site could not be reached from the build environment on 2026-11-29, so the current wording has not been re-read; the summary "no excessive automated bulk activity" is from an earlier reading. Our use: about 2 requests per package, paused between requests, only new versions downloaded. Each package keeps its own licence; we publish our analysis (rule IDs, file paths, line numbers), not package code. |
 | Vercel | Hosting for the static results and website | https://vercel.com/legal/terms |
 | GitHub Actions | Batch scans | https://docs.github.com/en/site-policy/github-terms/github-terms-of-service |
 

@@ -17,6 +17,38 @@
 
 Only optional cost: a domain (~€10/yr). We can launch on a free subdomain first.
 
+## Second ecosystem: Python packages on PyPI (shipped 2026-11-29)
+
+Question answered: "Is package X ready for Python 3.12 / 3.13 / 3.14?" Same core, same database, same run tracing,
+same export (`/v1/pypi/{name}/{version}.json`) and same site generator (`/python/` pages, same templates, index gate
+and SEO rules). What is new is one analyzer behind the existing `Analyzer` trait plus a fetcher:
+
+| Part | Where | What it does |
+|---|---|---|
+| Fetch | `engine/src/pypi.rs` | PyPI JSON API → pure-Python wheel (`*-none-any.whl`), else the sdist (`.tar.gz`/`.zip`). Only `files.pythonhosted.org`, SHA-256 must match PyPI's digest, 80 MB download cap, 400 MB unpacked cap, 50,000 entries, no `..`/absolute paths, links and devices skipped. Nothing is built, installed or imported: no `setup.py`, no build backend. |
+| Analyzer `python:stdlib-rules` | `engine/src/python.rs` | Own small Python lexer (comments and string contents blanked, logical lines, indentation blocks), import resolution (aliases, `from x import y`), then data-driven rules. |
+| Rules (data) | `engine/rules/python-stdlib.json` | 135 rules: PEP 594 modules (3.13), `distutils`/`asynchat`/`asyncore`/`smtpd`/`imp` (3.12), removed APIs (unittest aliases, `configparser.SafeConfigParser`, `collections.Mapping` aliases, `inspect.getargspec`, `ast.Num`…), deprecations as warnings (`datetime.utcnow`…). A removed feature is a warning on targets where it was only deprecated. |
+| Guards → info | `python.rs` | `try/except ImportError` (body or fallback), `sys.version_info`/`PY2`/`PY3` branches evaluated for each target, `hasattr()`, `if TYPE_CHECKING:`, `if __name__ == "__main__":`; same "info, not counted" rule as PHP. |
+| Metadata signals | `python.rs` | `Requires-Python` that caps below the target → error (pip will not install it there); a newer minimum is not an upgrade break. A declared backport (`legacy-cgi`, `standard-*`, `setuptools` for distutils) turns the matching removal into info. Classifiers are shown, never counted. |
+| Hidden code | `python.rs` | Vendored copies (`_vendor/`, `vendor/`, `extern/`, `third_party/`…) are components; errors only inside them give `issues`, as for bundled PHP libraries. |
+
+**Decision: vermin (MIT) is not used in v1.** Considered as a subprocess analyzer. Reasons: (1) vermin answers a
+different question, "the *minimum* Python version this code needs", while ours is "what *breaks* on a newer
+Python"; its coverage of removals and its guard semantics were not verified against our golden set
+(UNVERIFIED); (2) it would add a Python runtime and a pip install to every scan job, against "minimum third-party
+dependency"; (3) a 135-rule data file plus a small lexer covers the removal list, runs in under 0.2 s for three
+targets per package, and follows exactly the same guard semantics as the PHP engine. Exit/revisit: vermin can be
+added later as a second `Analyzer` (subprocess, like PHPCompatibility) if we want "too new for old Python" signals;
+the trait needs no change. tree-sitter stays the planned shared parser once a third language arrives.
+
+New dependencies: the `tar` and `filetime` crates (MIT OR Apache-2.0) for sdists; `flate2` was already in the
+tree. Exit plan: both are small, pure Rust and replaceable by any tar reader; no service dependency.
+
+Accuracy: unit tests per rule and guard, and a golden set of 9 real releases with hand-checked verdicts
+(`engine/tests/golden/python/golden.json`, network test `golden_verdicts`). Local end-to-end run of the top 20
+packages on 2026-11-29: 20/20 scans ok; verdicts on 3.12 and 3.13: 20 compatible; on 3.14: 19 compatible and 1 issues
+(setuptools: a deprecation in its vendored copy of autocommand). Workflow wiring: `docs/ops/python-scan.md`.
+
 ---
 (The v1 design below still describes the data model and tracing. Components now map to the v2 stack above.)
 

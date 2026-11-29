@@ -38,3 +38,24 @@ everything in the lists is rescanned. Details: `docs/ops/runbook.md`, section 2.
 Lists contain only public WordPress.org slugs, taken from the official WordPress.org API
 (`api.wordpress.org/plugins/info/1.2/` and `api.wordpress.org/themes/info/1.2/`, browse "popular").
 No personal data.
+
+
+## `top-pypi.json` (Python packages)
+
+A JSON array of `{"name", "rank"}` objects: the 2,000 most-downloaded PyPI projects, rank 1 = most downloads.
+`name` is the PEP 503 normalised project name (lower case, `-` separators). Read by `leapcheck scan-pypi`
+(`--name`, `--rank`); wiring into the nightly scan is described in `docs/ops/python-scan.md`.
+
+Source: the monthly dump at `https://hugovk.github.io/top-pypi-packages/top-pypi-packages.min.json`
+(`last_update` 2026-11-01), which is built from the public ClickHouse PyPI downloads dataset. **The source
+repository states no licence** (checked 2026-11-29: no licence file or licence metadata found). We therefore keep
+**only public project names and their order** (facts), not the download counts. If that source becomes unsuitable,
+the same ordering can be derived from PyPI's own public download dataset (BigQuery `bigquery-public-data.pypi`).
+
+Refresh (at most monthly; run from a clean folder, the downloaded file is data only):
+
+```sh
+curl -fsSL https://hugovk.github.io/top-pypi-packages/top-pypi-packages.min.json -o /tmp/top.json
+jq '[.rows[:2000][] | .project | ascii_downcase | gsub("[-_.]+"; "-")] | to_entries | map({name: .value, rank: (.key + 1)})' \
+  /tmp/top.json > lists/top-pypi.json
+```

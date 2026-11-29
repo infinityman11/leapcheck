@@ -12,6 +12,8 @@ version, so bump it when a rule changes and re-scan the affected packages.
 | `suppressions.json` | Known false positives and rules that do not break on an upgrade (remove, or lower to warning / info) | LeapCheck | our own, checked against real plugins |
 | `confirmed-breaks.json` | Errors in bundled library code that were checked by hand and are reached by the package, so they keep the "breaks" verdict | LeapCheck | our own, each entry checked in the real package |
 | `not-reached.json` | Errors and warnings in one exact package version that were checked by hand and never run, so they become info | LeapCheck | our own, each entry checked in the real package |
+| `python-stdlib.json` | Python standard-library modules and APIs removed (errors) or deprecated (warnings), by Python version | LeapCheck | our own, from the official "What's New in Python" pages; checked against real packages |
+| `php-rule-coverage.json` | Newest PHP version the PHP rules cover in full; newer targets are shown as "early results" on the site | LeapCheck | our own judgement (see its `notes`) |
 | `wp-polyfills.json` | New PHP functions WordPress core defines itself on older PHP (`wp-includes/compat.php`) | LeapCheck | WordPress core source (GPL), function names and versions only |
 
 Current contents (v1, 2026-11-21): **41 PHP signatures, 25 extensions, 76 RetireJS library entries (798 vulnerability records)**.
@@ -215,3 +217,38 @@ To re-verify after editing a rule: run the engine (`scan-dir` on a folder that c
 then `export`) and check the `components`/`requirements` in the JSON; also confirm the start-up log line
 `signatures=N extensions=M` shows the expected counts, because invalid rules are dropped silently.
 Known limits and false-positive risks: `docs/quality/accuracy-notes.md`.
+
+
+## 8. `python-stdlib.json`
+
+```json
+[
+ {"id": "python.removed.cgi", "path": "cgi", "severity": "error", "since": "3.13", "deprecated_since": "3.11",
+  "confidence": "high", "message": "The cgi module was removed in Python 3.13 (PEP 594, deprecated since 3.11).",
+  "replacement": "the email or urllib.parse modules, a web framework, or the legacy-cgi backport", "provided_by": ["legacy-cgi"]},
+ {"id": "python.removed.method.assertEquals", "method": "assertEquals", "receiver": "self", "severity": "error", "since": "3.12", ...}
+]
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Stable rule ID written to results. `python.removed.*` for removals, `python.deprecated.*` for deprecations. |
+| `path` | one of `path`/`method` | Dotted module or attribute path (`cgi`, `configparser.SafeConfigParser`, `datetime.datetime.utcnow`). Matched against import statements (`import cgi`, `from cgi import x`, `from collections import Mapping`) and against uses through the names the file imported (`import configparser as cp` then `cp.SafeConfigParser`). A file that never imports the module never matches. |
+| `method` | one of `path`/`method` | Method name matched as `<receiver>.name(` (unittest aliases). |
+| `receiver` | no | For `method`: `self` (default) or `""` for any receiver. |
+| `requires_import` | no | For `method`: only in files that import this module (`readfp` needs `configparser`). |
+| `severity` | yes | `error` (removed) or `warning` (deprecated, still runs), from `since` on. |
+| `since` | yes | First Python version (`3.13`) where `severity` applies. |
+| `deprecated_since` | no | Earlier version where a removed feature was deprecated: a warning on targets from this version until `since`. |
+| `confidence` | no | `high` (default), `medium`, `low`. |
+| `message`, `replacement` | yes / no | Shown to users: "message Use replacement instead." |
+| `provided_by` | no | PyPI projects that put the module back (backports, `setuptools` for `distutils`). If the scanned package declares one in `Requires-Dist`, the finding becomes info; if the scanned package *is* one, it is skipped. |
+
+Comments and string contents are blanked before matching (docstrings never match). Tests, docs, examples, demos,
+benchmarks, root-level `setup*.py` and other build scripts are not scanned. Guards (become info, not counted):
+`try/except ImportError` (or `AttributeError` for attribute uses) around the code or with the code as its fallback,
+unless the handler re-raises; `if`/`elif`/`else` branches that a `sys.version_info`/`PY2`/`PY3` check rules out for the
+target (undecidable version checks also count); `hasattr()`; `if TYPE_CHECKING:`; `if __name__ == "__main__":`.
+
+Tests: `cargo test python::` (rule and guard unit tests), and the golden set of real packages,
+`cargo test golden_verdicts -- --ignored` (network; `engine/tests/golden/python/golden.json`).
