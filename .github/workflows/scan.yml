@@ -1,23 +1,24 @@
-# Nightly batch scan of WordPress.org plugins and themes, sharded across a job matrix, published as a
-# static site on the `site` branch (the host deploys that branch).
+# Nightly batch scan of WordPress.org plugins and themes and of PyPI packages, sharded across two job
+# matrices (one per ecosystem), published as a static site on the `site` branch (the host deploys that branch).
 #
-# Flow:  plan (previous site + WordPress.org latest versions -> only what is new; PHP release data -> scan
-#             targets; shard matrix)
-#        -> build (leapcheck binary, once) -> scan (N shards in parallel, scan-shard.yml)
-#        -> retry (the shards that failed, once) -> publish (previous site's v1/ + new shard JSON, validate,
-#           generate HTML, guards, push to `site`) -> deploy check (the host serves this build)
+# Flow:  plan (previous site + WordPress.org / PyPI latest versions -> only what is new; PHP release data
+#             -> scan targets; one shard matrix per ecosystem)
+#        -> build (leapcheck binary, once) -> scan (N WordPress shards + M Python shards in parallel,
+#           scan-shard.yml) -> retry (the shards that failed, once) -> publish (previous site's v1/ + new
+#           shard JSON, validate, generate HTML, guards, push to `site`) -> deploy check (the host serves this build)
 #
 # Self-healing: each package download/scan is retried twice with backoff inside its shard, failed shards
 # are rerun once, and publish never pushes when a guard trips (the `site` branch then stays untouched).
 # Repeated failures open an `ops-alert` issue (ops-alert.yml).
 #
-# Incremental: an entry is scanned only if v1/wordpress-{kind}/{slug}/{version}.json is not already in the
-# `site` branch. Everything is rescanned when `force_full` is set, when there is no previous site, when the
-# scan targets changed (a new PHP release), or when engine/ or tools/php/composer.lock changed since the
-# engine commit recorded in v1/_meta.json.
+# Incremental: an entry is scanned only if v1/wordpress-{kind}/{slug}/{version}.json (or
+# v1/pypi/{name}/{version}.json) is not already in the `site` branch. Each ecosystem decides full or
+# incremental on its own: everything of it is rescanned when `force_full` is set, when there is no previous
+# site, when its scan targets changed, or when its engine paths (ENGINE_PATHS / PY_ENGINE_PATHS) changed
+# since the engine commit recorded for it in v1/_meta.json (engine_sha / python_engine_sha).
 #
 # Security model (see docs/ops/runbook.md):
-#  - Plugin code is untrusted. It is downloaded and parsed, never executed. No job gets any secret; scan
+#  - Plugin and package code is untrusted. It is downloaded and parsed, never executed. No job gets any secret; scan
 #    jobs get a read-only GITHUB_TOKEN. Only the publish job can write (contents: write, to push the `site`
 #    branch), and it only handles JSON produced by our own engine plus the previous site's JSON.
 #  - Only our engine writes HTML: publish takes only v1/ from the previous site, rejects anything that is
@@ -40,9 +41,9 @@ on:
         required: false
         default: "10" # same as the nightly default below
       list:
-        description: "Space-separated slug lists (JSON arrays of {slug,version?,kind?} objects or plain plugin slugs); missing files are skipped"
+        description: "Space-separated lists (JSON arrays of {slug,version?,kind?} or {name,rank} PyPI objects, or plain plugin slugs); missing files are skipped"
         required: false
-        default: "lists/top-plugins.json lists/top-themes.json"
+        default: "lists/top-plugins.json lists/top-themes.json lists/top-pypi.json"
       force_full:
         description: "Rescan everything in the lists, even versions already published (e.g. after a rules change)"
         type: boolean
@@ -63,13 +64,23 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  SLUG_LISTS: ${{ inputs.list || 'lists/top-plugins.json lists/top-themes.json' }}
+  SLUG_LISTS: ${{ inputs.list || 'lists/top-plugins.json lists/top-themes.json lists/top-pypi.json' }}
   # Base PHP targets. Newer branches are added automatically from the PHP release data once their X.Y.0
   # exists (lists/php-versions.json is the checked-in fallback); targets are never removed automatically.
   BASE_TARGETS: "8.3,8.4,8.5"
   SITE_URL: ${{ vars.SITE_URL || 'https://leapcheck.vercel.app' }}
-  # Paths whose change since the recorded engine commit forces a full rescan (git pathspecs).
-  ENGINE_PATHS: "engine/ tools/php/composer.lock :(exclude)engine/tests :(exclude,glob)engine/**/*.md"
+  # Python targets: fixed; add 3.15 together with PY_TARGETS in engine/src/site.rs. A change rescans all of PyPI.
+  PY_TARGETS: "3.12,3.13,3.14"
+  # PyPI packages scanned: list entries with rank <= PY_MAX_RANK (lever for the host file limit, runbook section 6).
+  PY_MAX_RANK: "2000"
+  # Python shards (2,000 packages need ~1 runner-hour; measured ~1 s per package plus the pause).
+  PY_SHARDS: "2"
+  # Paths whose change since the recorded engine commit forces a full rescan (git pathspecs), per ecosystem.
+  # engine/src/site.rs only renders HTML, which publish regenerates every night, so it triggers neither.
+  # PHP: ignore Python-only engine files, so a Python rule change does not rescan 5,500 plugins.
+  ENGINE_PATHS: "engine/ tools/php/composer.lock :(exclude)engine/tests :(exclude,glob)engine/**/*.md :(exclude)engine/src/site.rs :(exclude)engine/src/python.rs :(exclude)engine/src/pypi.rs :(exclude,glob)engine/rules/python-*.json"
+  # Python: ignore PHP-only rule data and the PHP analyzer (detect.rs stays: Python uses its attribute() and ver_cmp()).
+  PY_ENGINE_PATHS: "engine/ :(exclude)engine/tests :(exclude,glob)engine/**/*.md :(exclude)engine/src/site.rs :(exclude,glob)engine/rules/php-*.json :(exclude)engine/rules/retire-jsrepository.json :(exclude)engine/rules/suppressions.json :(exclude)engine/rules/not-reached.json :(exclude)engine/rules/confirmed-breaks.json :(exclude)engine/rules/wp-polyfills.json :(exclude)engine/src/php.rs"
 
 jobs:
   plan:
@@ -80,7 +91,12 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       total: ${{ steps.plan.outputs.total }}
       todo: ${{ steps.plan.outputs.todo }}
+      py_shards: ${{ steps.plan.outputs.py_shards }}
+      py_total: ${{ steps.plan.outputs.py_total }}
+      py_todo: ${{ steps.plan.outputs.py_todo }}
+      py_targets: ${{ steps.plan.outputs.py_targets }}
       mode: ${{ steps.mode.outputs.mode }}
+      py_mode: ${{ steps.mode.outputs.py_mode }}
       targets: ${{ steps.targets.outputs.targets }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -130,30 +146,45 @@ jobs:
           SITE_EXISTS: ${{ steps.prev.outputs.exists }}
           TARGETS: ${{ steps.targets.outputs.targets }}
         run: |
-          prev_sha=$(jq -r '.engine_sha // empty' "$P/prev-meta.json")
+          # decide NAME SHA_FIELD PREV_TARGETS CUR_TARGETS PATHSPECS: sets $mode and $reason for one ecosystem.
+          decide() {
+            local name=$1 prev_sha prev_t=$3 cur_t=$4 paths
+            prev_sha=$(jq -r --arg f "$2" '.[$f] // empty' "$P/prev-meta.json")
+            read -r -a paths <<<"$5"
+            if [ "$FORCE_FULL" = "true" ]; then
+              mode=full; reason="force_full requested"
+            elif [ "$SITE_EXISTS" != "true" ]; then
+              mode=full; reason="no previous site"
+            elif [ "$prev_t" != "$cur_t" ]; then
+              mode=full; reason="$name scan targets changed from ${prev_t:-none} to $cur_t"
+            elif ! [[ "$prev_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              mode=full; reason="previous site has no $2 in v1/_meta.json"
+            elif ! git cat-file -e "${prev_sha}^{commit}" 2>/dev/null; then
+              mode=full; reason="recorded $name engine commit $prev_sha is not in this repository's history"
+            elif ! git diff --quiet "$prev_sha" HEAD -- "${paths[@]}"; then
+              mode=full; reason="$name engine paths changed since $prev_sha"
+              git diff --stat "$prev_sha" HEAD -- "${paths[@]}" | tail -n 15
+            else
+              mode=incremental; reason="$name engine paths unchanged since $prev_sha"
+            fi
+            prev=$prev_sha
+          }
           # Sites built before targets were recorded used the base targets.
           prev_targets=$(jq -r --arg base "$BASE_TARGETS" 'if (.targets | type) == "array" then .targets | join(",") else $base end' "$P/prev-meta.json")
-          read -r -a paths <<<"$ENGINE_PATHS"
-          if [ "$FORCE_FULL" = "true" ]; then
-            mode=full; reason="force_full requested"
-          elif [ "$SITE_EXISTS" != "true" ]; then
-            mode=full; reason="no previous site"
-          elif [ "$prev_targets" != "$TARGETS" ]; then
-            mode=full; reason="scan targets changed from $prev_targets to $TARGETS"
-          elif ! [[ "$prev_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            mode=full; reason="previous site has no engine_sha in v1/_meta.json"
-          elif ! git cat-file -e "${prev_sha}^{commit}" 2>/dev/null; then
-            mode=full; reason="recorded engine commit $prev_sha is not in this repository's history"
-          elif ! git diff --quiet "$prev_sha" HEAD -- "${paths[@]}"; then
-            mode=full; reason="engine changed since $prev_sha"
-            git diff --stat "$prev_sha" HEAD -- "${paths[@]}" | tail -n 15
-          else
-            mode=incremental; reason="engine unchanged since $prev_sha"
-          fi
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          jq -n --arg mode "$mode" --arg reason "$reason" --arg prev "$prev_sha" \
-            '{mode: $mode, reason: $reason, prev_engine_sha: (if $prev == "" then null else $prev end)}' > "$P/mode.json"
-          echo "::notice::Scan mode: $mode ($reason)"
+          decide WordPress engine_sha "$prev_targets" "$TARGETS" "$ENGINE_PATHS"
+          wp_mode=$mode; wp_reason=$reason; wp_prev=$prev
+          prev_py_targets=$(jq -r 'if (.python_targets | type) == "array" then .python_targets | join(",") else "" end' "$P/prev-meta.json")
+          decide Python python_engine_sha "$prev_py_targets" "$PY_TARGETS" "$PY_ENGINE_PATHS"
+          {
+            echo "mode=$wp_mode"
+            echo "py_mode=$mode"
+          } >> "$GITHUB_OUTPUT"
+          jq -n --arg mode "$wp_mode" --arg reason "$wp_reason" --arg prev "$wp_prev" \
+                --arg py_mode "$mode" --arg py_reason "$reason" --arg py_prev "$prev" \
+            '{mode: $mode, reason: $reason, prev_engine_sha: (if $prev == "" then null else $prev end),
+              python_mode: $py_mode, python_reason: $py_reason,
+              prev_python_engine_sha: (if $py_prev == "" then null else $py_prev end)}' > "$P/mode.json"
+          echo "::notice::Scan mode: WordPress $wp_mode ($wp_reason); Python $mode ($reason)"
 
       - name: Build the scan plan
         id: plan
@@ -162,24 +193,33 @@ jobs:
           # (measured ~15 s per entry incl. overhead), leaving headroom and 10 of the 20 Free-plan job slots for CI.
           REQUESTED: ${{ inputs.shards || '10' }}
           MODE: ${{ steps.mode.outputs.mode }}
+          PY_MODE: ${{ steps.mode.outputs.py_mode }}
           # Trimmed WordPress.org API responses: we only need slug and version.
           TRIM: "request[fields][sections]=0&request[fields][description]=0&request[fields][short_description]=0&request[fields][tags]=0&request[fields][ratings]=0&request[fields][icons]=0&request[fields][banners]=0&request[fields][screenshots]=0&request[fields][contributors]=0&request[fields][versions]=0&request[fields][compatibility]=0&request[fields][donate_link]=0&request[fields][reviews]=0&request[fields][screenshot_url]=0&request[fields][theme_url]=0"
         run: |
-          # 1. Read and normalise the lists. Plain strings are plugin slugs. Lists are data, never shell.
+          # 1. Read and normalise the lists. Plain strings are plugin slugs; {name, rank} objects are PyPI
+          #    packages (lists/top-pypi.json), kept when rank <= PY_MAX_RANK. Lists are data, never shell.
+          case "$PY_MAX_RANK$PY_SHARDS" in ''|*[!0-9]*) echo "::error::PY_MAX_RANK and PY_SHARDS must be numbers"; exit 1;; esac
+          [[ "$PY_TARGETS" =~ ^3\.[0-9]+(,3\.[0-9]+){0,5}$ ]] || { echo "::error::bad PY_TARGETS: $PY_TARGETS"; exit 1; }
           : > "$P/entries.jsonl"; lists=()
           for f in $SLUG_LISTS; do
             if ! [[ "$f" =~ ^[A-Za-z0-9._/-]+\.json$ ]] || [[ "$f" == *..* ]]; then echo "::error::bad list path: $f"; exit 1; fi
             if [ ! -f "$f" ]; then echo "::notice::list $f not found; skipped"; continue; fi
             jq -e 'type == "array"' "$f" > /dev/null || { echo "::error::$f is not a JSON array"; exit 1; }
-            jq -c '.[] | if type == "string" then {slug: .} else . end
-                   | {kind: (.kind // "plugin"), slug, version}' "$f" >> "$P/entries.jsonl"
+            jq -c --argjson maxrank "$PY_MAX_RANK" '.[] | if type == "string" then {slug: .}
+                   elif type == "object" and has("name") then {kind: "pypi", slug: .name, rank: .rank}
+                   else . end
+                   | {kind: (.kind // "plugin"), slug, version, rank}
+                   | select(.kind != "pypi" or .rank == null or ((.rank | type) == "number" and .rank <= $maxrank))' "$f" >> "$P/entries.jsonl"
             lists+=("$f")
           done
           [ "${#lists[@]}" -gt 0 ] || { echo "::error::none of the lists exist: $SLUG_LISTS"; exit 1; }
           # Same validation as the scan loop (defence in depth); invalid entries never reach a URL.
           jq -sc 'unique_by([.kind, .slug, .version]) | .[]' "$P/entries.jsonl" > "$P/all.jsonl"
-          jq -c 'select((.kind | test("^(plugin|theme)$")) and (.slug | test("^[a-z0-9][a-z0-9-]{0,199}$"))
-                        and (.version == null or (.version | test("^[A-Za-z0-9._-]{1,50}$"))))' "$P/all.jsonl" > "$P/valid.jsonl"
+          jq -c 'select((.kind | type) == "string" and (.slug | type) == "string"
+                        and (.kind | test("^(plugin|theme|pypi)$")) and (.slug | test("^[a-z0-9][a-z0-9-]{0,199}$"))
+                        and (.version == null or ((.version | type) == "string" and (.version | test(if .kind == "pypi" then "^[A-Za-z0-9._+!-]{1,64}$" else "^[A-Za-z0-9._-]{1,50}$" end))))
+                        and (.rank == null or ((.rank | type) == "number" and .rank >= 1 and .rank <= 1000000 and .rank == (.rank | floor))))' "$P/all.jsonl" > "$P/valid.jsonl"
           invalid=$(( $(wc -l < "$P/all.jsonl") - $(wc -l < "$P/valid.jsonl") ))
           [ "$invalid" -eq 0 ] || echo "::warning::$invalid invalid list entries skipped"
 
@@ -235,15 +275,40 @@ jobs:
           lookup plugin
           lookup theme
 
+          # Latest PyPI release per package from the official JSON API (info.version). Same circuit breaker;
+          # a 0.3 s pause keeps ~2,000 requests a night modest (PyPI Acceptable Use Policy).
+          lookup_pypi() {
+            local need="$P/need-pypi.txt" out="$P/found-pypi.tsv" errs=0 name code v
+            jq -r 'select(.kind == "pypi" and .version == null) | .slug' "$P/valid.jsonl" | sort -u > "$need"
+            : > "$out"
+            [ -s "$need" ] || return 0
+            while IFS= read -r name; do
+              [ "$errs" -ge 5 ] && { echo "::warning::PyPI API failing; remaining packages left unresolved"; break; }
+              code=$(curl -gsS --compressed --proto '=https' --max-redirs 0 --max-filesize 67108864 --retry 2 --retry-delay 5 -m 60 \
+                     -o "$P/one.json" -w '%{http_code}' "https://pypi.org/pypi/${name}/json" || true)
+              if [ "$code" = 200 ] && v=$(jq -er '.info.version | select(type == "string" and test("^[A-Za-z0-9._+!-]{1,64}$"))' "$P/one.json" 2>/dev/null); then
+                printf '%s\t%s\n' "$name" "$v" >> "$out"; errs=0
+              elif [ "$code" = 404 ]; then
+                printf '%s\t!unavailable\n' "$name" >> "$out"; errs=0
+                echo "::warning::pypi $name is not available on PyPI"
+              else
+                echo "::warning::could not resolve the latest version of pypi $name (HTTP $code)"; errs=$((errs + 1))
+              fi
+              sleep 0.3
+            done < "$need"
+            echo "pypi: $(wc -l < "$need") to resolve, $(grep -vc $'\t!' "$out" || true) resolved"
+          }
+          lookup_pypi
+
           # 3. Keep what is not yet published (everything in full mode). In incremental mode an entry whose
           #    latest version could not be resolved is scanned only if nothing of it is published yet, so a
           #    WordPress.org API outage does not turn into a full rescan; it is retried next run.
-          jq -n -c --arg mode "$MODE" \
+          jq -n -c --arg mode "$MODE" --arg py_mode "$PY_MODE" \
              --rawfile files "$P/prev-files.txt" \
-             --rawfile fp "$P/found-plugin.tsv" --rawfile ft "$P/found-theme.tsv" \
+             --rawfile fp "$P/found-plugin.tsv" --rawfile ft "$P/found-theme.tsv" --rawfile fy "$P/found-pypi.tsv" \
              --slurpfile entries "$P/valid.jsonl" '
             def tsv($kind; $col): split("\n") | map(select(length > 0) | split("\t") | {key: ($kind + "/" + .[0]), value: (.[$col] // "")});
-            (($fp | tsv("plugin"; 1)) + ($ft | tsv("theme"; 1)) | from_entries) as $found
+            (($fp | tsv("plugin"; 1)) + ($ft | tsv("theme"; 1)) + ($fy | tsv("pypi"; 1)) | from_entries) as $found
             | (($fp | tsv("plugin"; 2)) + ($ft | tsv("theme"; 2)) | from_entries) as $dls
             | ($files | split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries) as $have
             | [ $entries[]
@@ -253,6 +318,7 @@ jobs:
                 | if $e.version != null then $e
                   elif $v == null then $e + {unresolved: true}
                   elif ($v | startswith("!")) then $e + {unavailable: true}
+                  elif $e.kind == "pypi" and ($v | test("^[A-Za-z0-9._+!-]{1,64}$")) then $e + {version: $v}
                   elif ($v | test("^[A-Za-z0-9._-]{1,50}$")) then $e + {version: $v}
                     # The release is not published as {slug}.{version}.zip (stable tag "trunk", or a tag
                     # named differently from the version): keep the official download_link for the scan.
@@ -260,9 +326,9 @@ jobs:
                        elif ($dl | test("^https://downloads\\.wordpress\\.org/\($e.kind)/\($e.slug)(\\.[A-Za-z0-9._-]{1,60})?\\.zip$")) then {zip: $dl}
                        else {} end)
                   else $e + {unresolved: true} end
-                | .dir = "v1/wordpress-\(.kind)/\(.slug)/"
+                | .dir = (if .kind == "pypi" then "v1/pypi/\(.slug)/" else "v1/wordpress-\(.kind)/\(.slug)/" end)
                 | .action = if .unavailable then "unavailable"
-                            elif $mode == "full" then "scan"
+                            elif (if .kind == "pypi" then $py_mode else $mode end) == "full" then "scan"
                             elif .unresolved then (if $have[.dir + "index.json"] then "unresolved" else "scan" end)
                             elif $have[.dir + .version + ".json"] then "skip"
                             else "scan" end ]
@@ -270,17 +336,21 @@ jobs:
                 unavailable: map(select(.action == "unavailable")) | length,
                 unresolved_deferred: map(select(.action == "unresolved")) | length,
                 skipped: map(select(.action == "skip")) | length,
-                todo: map(select(.action == "scan") | {kind, slug} + (if .version then {version} else {} end) + (if .zip then {zip} else {} end)),
+                todo: map(select(.action == "scan") | {kind, slug} + (if .version then {version} else {} end)
+                          + (if .rank then {rank} else {} end) + (if .zip then {zip} else {} end)),
                 release_zip: map(select(.action == "scan" and .zip)) | length
               }' > "$P/plan-raw.json"
-          jq -c '.todo' "$P/plan-raw.json" > "$P/todo.json"
-          todo=$(jq length "$P/todo.json")
-          jq -n --argjson raw "$(jq -c 'del(.todo)' "$P/plan-raw.json")" --argjson todo "$todo" \
+          # One todo file per shard matrix: WordPress (todo.json) and PyPI (todo-pypi.json).
+          jq -c '[.todo[] | select(.kind != "pypi")]' "$P/plan-raw.json" > "$P/todo.json"
+          jq -c '[.todo[] | select(.kind == "pypi")]' "$P/plan-raw.json" > "$P/todo-pypi.json"
+          todo=$(jq length "$P/todo.json"); py_todo=$(jq length "$P/todo-pypi.json")
+          jq -n --argjson raw "$(jq -c 'del(.todo)' "$P/plan-raw.json")" --argjson todo "$todo" --argjson py_todo "$py_todo" \
                 --argjson entries "$(wc -l < "$P/valid.jsonl")" --argjson invalid "$invalid" \
+                --argjson py_entries "$(jq -s 'map(select(.kind == "pypi")) | length' "$P/valid.jsonl")" \
                 --slurpfile mode "$P/mode.json" --arg lists "${lists[*]}" \
             '$mode[0] + {lists: ($lists | split(" ")), list_entries: $entries, invalid: $invalid,
                          unavailable: $raw.unavailable, unresolved_deferred: $raw.unresolved_deferred, skipped_unchanged: $raw.skipped, planned: $todo,
-                         planned_release_zip: $raw.release_zip}' > "$P/summary.json"
+                         planned_release_zip: $raw.release_zip, python_list_entries: $py_entries, planned_pypi: $py_todo}' > "$P/summary.json"
           rm -f "$P/plan-raw.json" "$P/page.json" "$P/one.json"
 
           # 4. Shards: never more than there is work, capped at 20 (Free plan concurrency).
@@ -289,13 +359,22 @@ jobs:
           [ "$n" -lt 1 ] && n=1
           [ "$n" -gt 20 ] && n=20
           [ "$todo" -gt 0 ] && [ "$n" -gt "$todo" ] && n=$todo
+          # Python: its own small matrix (PY_SHARDS, 1-4), never more shards than packages.
+          m="$PY_SHARDS"
+          [ "$m" -lt 1 ] && m=1
+          [ "$m" -gt 4 ] && m=4
+          [ "$py_todo" -gt 0 ] && [ "$m" -gt "$py_todo" ] && m=$py_todo
           {
             echo "shards=$(jq -cn --argjson n "$n" '[range(0; $n)]')"
             echo "total=$n"
             echo "todo=$todo"
+            echo "py_shards=$(jq -cn --argjson n "$m" '[range(0; $n)]')"
+            echo "py_total=$m"
+            echo "py_todo=$py_todo"
+            echo "py_targets=$PY_TARGETS"
           } >> "$GITHUB_OUTPUT"
           jq . "$P/summary.json"
-          echo "::notice::$todo of $(wc -l < "$P/valid.jsonl") entries to scan in $n shard(s) ($MODE)"
+          echo "::notice::WordPress: $todo entries to scan in $n shard(s) ($MODE); Python: $py_todo in $m shard(s) ($PY_MODE); $(wc -l < "$P/valid.jsonl") list entries"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -347,18 +426,32 @@ jobs:
       shards: ${{ needs.plan.outputs.shards }}
       total: ${{ needs.plan.outputs.total }}
       targets: ${{ needs.plan.outputs.targets }}
+      ecosystem: wordpress
       label: Scan shard
+
+  scan-python:
+    name: Scan Python
+    needs: [plan, build]
+    if: needs.plan.outputs.py_todo != '0'
+    uses: ./.github/workflows/scan-shard.yml
+    with:
+      shards: ${{ needs.plan.outputs.py_shards }}
+      total: ${{ needs.plan.outputs.py_total }}
+      targets: ${{ needs.plan.outputs.py_targets }}
+      ecosystem: pypi
+      label: Python shard
 
   retry-plan:
     name: Find failed shards
-    needs: [plan, scan]
-    if: always() && needs.scan.result == 'failure'
+    needs: [plan, scan, scan-python]
+    if: always() && (needs.scan.result == 'failure' || needs.scan-python.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: read # list this run's jobs
     outputs:
       shards: ${{ steps.find.outputs.shards }}
+      py_shards: ${{ steps.find.outputs.py_shards }}
     steps:
       - name: List the shard jobs that failed
         id: find
@@ -368,8 +461,9 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --paginate \
             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' > failed.txt
           shards=$(sed -n 's/.*Scan shard \([0-9]\{1,2\}\)$/\1/p' failed.txt | sort -un | jq -R 'tonumber' | jq -cs '.')
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
-          echo "Failed shards to retry once: $shards"
+          py_shards=$({ grep -v 'Retry' failed.txt || true; } | sed -n 's/.*Python shard \([0-9]\{1,2\}\)$/\1/p' | sort -un | jq -R 'tonumber' | jq -cs '.')
+          { echo "shards=$shards"; echo "py_shards=$py_shards"; } >> "$GITHUB_OUTPUT"
+          echo "Failed shards to retry once: WordPress $shards, Python $py_shards"
 
   scan-retry:
     name: Retry
@@ -380,17 +474,31 @@ jobs:
       shards: ${{ needs.retry-plan.outputs.shards }}
       total: ${{ needs.plan.outputs.total }}
       targets: ${{ needs.plan.outputs.targets }}
+      ecosystem: wordpress
       label: Retry shard
+
+  scan-python-retry:
+    name: Retry Python
+    needs: [plan, retry-plan]
+    if: always() && needs.retry-plan.result == 'success' && needs.retry-plan.outputs.py_shards != '[]'
+    uses: ./.github/workflows/scan-shard.yml
+    with:
+      shards: ${{ needs.retry-plan.outputs.py_shards }}
+      total: ${{ needs.plan.outputs.py_total }}
+      targets: ${{ needs.plan.outputs.py_targets }}
+      ecosystem: pypi
+      label: Retry Python shard
 
   publish:
     name: Merge and publish
-    needs: [plan, build, scan, retry-plan, scan-retry]
+    needs: [plan, build, scan, scan-python, retry-plan, scan-retry, scan-python-retry]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Never publish from forks or non-default branches. Runs even if some shards failed after their retry:
     # the previous site is the base, so a failed shard only means its entries keep their previous results.
+    # Same rule for each shard matrix (WordPress, Python).
     if: >-
       always()
       && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -398,6 +506,9 @@ jobs:
       && (needs.scan.result == 'success' || needs.scan.result == 'skipped'
           || (needs.scan.result == 'failure' && needs.retry-plan.result == 'success'
               && (needs.scan-retry.result == 'success' || needs.scan-retry.result == 'failure' || needs.scan-retry.result == 'skipped')))
+      && (needs.scan-python.result == 'success' || needs.scan-python.result == 'skipped'
+          || (needs.scan-python.result == 'failure' && needs.retry-plan.result == 'success'
+              && (needs.scan-python-retry.result == 'success' || needs.scan-python-retry.result == 'failure' || needs.scan-python-retry.result == 'skipped')))
     outputs:
       pushed: ${{ steps.push.outputs.pushed }}
     env:
@@ -405,8 +516,15 @@ jobs:
       TOTAL: ${{ needs.plan.outputs.total }}
       TODO: ${{ needs.plan.outputs.todo }}
       TARGETS: ${{ needs.plan.outputs.targets }}
-      # The scan counts as successful when the first pass succeeded or every failed shard succeeded on retry.
+      PY_MODE: ${{ needs.plan.outputs.py_mode }}
+      PY_TOTAL: ${{ needs.plan.outputs.py_total }}
+      PY_TODO: ${{ needs.plan.outputs.py_todo }}
+      # Python pages stay out of search (noindex, not in the sitemap) until a hand-checked sample of Python
+      # verdicts passes; then remove this line (unset = same gate as plugin pages). Read by `leapcheck site`.
+      LEAPCHECK_INDEX_PYTHON: none
+      # A matrix's scan counts as successful when its first pass succeeded or every failed shard succeeded on retry.
       SCAN_OK_ALL: ${{ (needs.scan.result == 'success' || needs.scan.result == 'skipped' || needs.scan-retry.result == 'success') && 'true' || 'false' }}
+      PY_SCAN_OK_ALL: ${{ (needs.scan-python.result == 'success' || needs.scan-python.result == 'skipped' || needs.scan-python-retry.result == 'success') && 'true' || 'false' }}
       # Files per deployment the host accepts: a 32,114-file Git deployment succeeded on 2026-11-21, so we
       # guard at 30,000 (docs/ops/runbook.md section 6). Over it, nothing is pushed.
       MAX_SITE_FILES: "30000"
@@ -427,13 +545,14 @@ jobs:
         with:
           name: scan-plan
           path: ${{ runner.temp }}/plan
+      # public-shard-N (WordPress) and public-shard-py-N (Python); stats likewise.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: env.TODO != '0'
+        if: env.TODO != '0' || env.PY_TODO != '0'
         with:
           pattern: public-shard-*
           path: shards
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: env.TODO != '0'
+        if: env.TODO != '0' || env.PY_TODO != '0'
         with:
           pattern: stats-shard-*
           path: ${{ runner.temp }}/stats
@@ -456,7 +575,7 @@ jobs:
 
       - name: Overlay the new shard results
         run: |
-          if [ "$TODO" = 0 ]; then echo "Nothing new was scanned; rebuilding the site from the previous results"; exit 0; fi
+          if [ "$TODO" = 0 ] && [ "$PY_TODO" = 0 ]; then echo "Nothing new was scanned; rebuilding the site from the previous results"; exit 0; fi
           if [ ! -d shards ] || [ -z "$(find shards -type f -print -quit)" ]; then
             echo "::error::no new results from any shard; keeping the current site"; exit 1
           fi
@@ -477,39 +596,59 @@ jobs:
 
       - name: Record build metadata (v1/_meta.json) and PHP release data (v1/php-versions.json)
         run: |
+          # Shard stats carry "ecosystem" (wordpress | pypi); stats without it are WordPress.
           stats=$(cat "$RUNNER_TEMP"/stats/shard-*.json 2>/dev/null | jq -s -c '.')
-          shards_reported=$(jq length <<<"$stats")
-          deferred=$(jq '[.[].deferred] | add // 0' <<<"$stats")
-          complete=false
-          if [ "$TODO" = 0 ]; then complete=true
-          elif [ "$SCAN_OK_ALL" = true ] && [ "$deferred" -eq 0 ] && [ "$shards_reported" -eq "$TOTAL" ]; then complete=true; fi
-          # engine_sha is the commit whose engine produced the published latest results; the next run
-          # rescans everything if engine/ changed since. An unfinished full rescan keeps the old value,
-          # so the next run is full again.
+          wp_stats=$(jq -c 'map(select((.ecosystem // "wordpress") != "pypi"))' <<<"$stats")
+          py_stats=$(jq -c 'map(select(.ecosystem == "pypi"))' <<<"$stats")
+          # complete_for TODO SCAN_OK STATS TOTAL: nothing to do, or every shard succeeded and reported with nothing deferred.
+          complete_for() {
+            if [ "$1" = 0 ]; then echo true
+            elif [ "$2" = true ] && [ "$(jq '[.[].deferred] | add // 0' <<<"$3")" -eq 0 ] && [ "$(jq length <<<"$3")" -eq "$4" ]; then echo true
+            else echo false; fi
+          }
+          complete=$(complete_for "$TODO" "$SCAN_OK_ALL" "$wp_stats" "$TOTAL")
+          py_complete=$(complete_for "$PY_TODO" "$PY_SCAN_OK_ALL" "$py_stats" "$PY_TOTAL")
+          # engine_sha / python_engine_sha: the commit whose engine produced each ecosystem's published latest
+          # results; the next run rescans that ecosystem if its engine paths changed since. An unfinished full
+          # rescan keeps the previous value, so the next run is full again.
           prev_sha=$(jq -r '.prev_engine_sha // empty' "$RUNNER_TEMP/plan/summary.json")
+          prev_py_sha=$(jq -r '.prev_python_engine_sha // empty' "$RUNNER_TEMP/plan/summary.json")
           if [ "$MODE" = incremental ] || [ "$complete" = true ]; then engine_sha=$GITHUB_SHA; else engine_sha=$prev_sha; fi
+          if [ "$PY_MODE" = incremental ] || [ "$py_complete" = true ]; then py_engine_sha=$GITHUB_SHA; else py_engine_sha=$prev_py_sha; fi
           # Targets are recorded once a full pass with them finished (or nothing changed); an unfinished
           # full pass for new targets keeps the previous list, so the next run is full again.
           prev_targets=$(jq -c --arg base "$BASE_TARGETS" 'if (.targets | type) == "array" then .targets else ($base | split(",")) end' "$RUNNER_TEMP/plan/prev-meta.json")
           if [ "$MODE" = incremental ] || [ "$complete" = true ]; then targets=$(jq -cn --arg t "$TARGETS" '$t | split(",")'); else targets=$prev_targets; fi
+          prev_py_targets=$(jq -c 'if (.python_targets | type) == "array" then .python_targets else null end' "$RUNNER_TEMP/plan/prev-meta.json")
+          if [ "$PY_MODE" = incremental ] || [ "$py_complete" = true ]; then py_targets=$(jq -cn --arg t "$PY_TARGETS" '$t | split(",")'); else py_targets=$prev_py_targets; fi
           mkdir -p public/v1
-          jq -n --arg engine_sha "$engine_sha" --arg build_sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
-                --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson complete "$complete" \
-                --argjson stats "$stats" --slurpfile plan "$RUNNER_TEMP/plan/summary.json" --argjson targets "$targets" \
+          jq -n --arg engine_sha "$engine_sha" --arg py_engine_sha "$py_engine_sha" --arg build_sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
+                --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson complete "$complete" --argjson py_complete "$py_complete" \
+                --argjson wp "$wp_stats" --argjson py "$py_stats" --argjson stats "$stats" \
+                --slurpfile plan "$RUNNER_TEMP/plan/summary.json" --argjson targets "$targets" --argjson py_targets "$py_targets" \
                 --argjson plugins "$(find public/v1/wordpress-plugin -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
                 --argjson themes "$(find public/v1/wordpress-theme -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
-                --argjson versions "$(find public/v1 -mindepth 3 -type f -name '*.json' ! -name index.json | wc -l)" '
-            {schema: 1, engine_sha: (if $engine_sha == "" then null else $engine_sha end), build_sha: $build_sha,
+                --argjson python "$(find public/v1/pypi -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
+                --argjson versions "$(find public/v1 -mindepth 3 -type f -name '*.json' ! -name index.json ! -path 'public/v1/pypi/*' | wc -l)" \
+                --argjson py_versions "$(find public/v1/pypi -mindepth 2 -type f -name '*.json' ! -name index.json 2>/dev/null | wc -l)" '
+            def nz: if . == "" then null else . end;
+            {schema: 1, engine_sha: ($engine_sha | nz), build_sha: $build_sha,
              generated_at: $date, run_id: $run_id, mode: $plan[0].mode, mode_reason: $plan[0].reason,
-             complete: $complete, targets: $targets, lists: $plan[0].lists,
+             complete: ($complete and $py_complete), targets: $targets, lists: $plan[0].lists,
+             python_engine_sha: ($py_engine_sha | nz), python_mode: $plan[0].python_mode,
+             python_mode_reason: $plan[0].python_reason, python_complete: $py_complete, python_targets: $py_targets,
              counts: {list_entries: $plan[0].list_entries, invalid: $plan[0].invalid, unavailable: $plan[0].unavailable,
                       unresolved_deferred: $plan[0].unresolved_deferred,
                       skipped_unchanged: $plan[0].skipped_unchanged, planned: $plan[0].planned,
                       planned_release_zip: ($plan[0].planned_release_zip // 0),
-                      scanned_ok: ([$stats[].ok] | add // 0), scan_failed: ([$stats[].failed] | add // 0),
-                      deferred: ([$stats[].deferred] | add // 0),
+                      scanned_ok: ([$wp[].ok] | add // 0), scan_failed: ([$wp[].failed] | add // 0),
+                      deferred: ([$wp[].deferred] | add // 0),
                       retried_attempts: ([$stats[].retried_attempts // 0] | add // 0),
-                      plugins: $plugins, themes: $themes, versions: $versions}}' > public/v1/_meta.json
+                      plugins: $plugins, themes: $themes, versions: $versions,
+                      python_list_entries: ($plan[0].python_list_entries // 0), planned_pypi: ($plan[0].planned_pypi // 0),
+                      python_scanned_ok: ([$py[].ok] | add // 0), python_scan_failed: ([$py[].failed] | add // 0),
+                      python_deferred: ([$py[].deferred] | add // 0),
+                      python: $python, python_versions: $py_versions}}' > public/v1/_meta.json
           cp "$RUNNER_TEMP/plan/php-versions.json" public/v1/php-versions.json
           cat public/v1/_meta.json
 
@@ -525,25 +664,37 @@ jobs:
           du -sh public
 
       - name: Guards against a broken or shrinking site
+        # WordPress and Python are checked separately, so adding Python can never hide a drop in plugins.
         run: |
           prev="$RUNNER_TEMP/plan/prev-meta.json"; now=public/v1/_meta.json
           case "$MAX_DROP_PCT$MIN_ATTEMPTS" in *[!0-9]*) echo "::error::guard settings must be numbers"; exit 1;; esac
-          # 1. Packages on the site (plugins + themes) must not drop by more than MAX_DROP_PCT.
-          p_prev=$(jq '(.counts.plugins // 0) + (.counts.themes // 0)' "$prev")
-          p_now=$(jq '(.counts.plugins // 0) + (.counts.themes // 0)' "$now")
-          if [ "$p_prev" -gt 0 ] && [ $((p_now * 100)) -lt $((p_prev * (100 - MAX_DROP_PCT))) ]; then
-            echo "::error::guard: packages on the site would drop from $p_prev to $p_now (more than $MAX_DROP_PCT%); not publishing"; exit 1
-          fi
+          # 1. Packages on the site must not drop by more than MAX_DROP_PCT, per ecosystem.
+          shrink() { # NAME JQ_COUNT
+            local p_prev p_now
+            p_prev=$(jq "$2" "$prev"); p_now=$(jq "$2" "$now")
+            if [ "$p_prev" -gt 0 ] && [ $((p_now * 100)) -lt $((p_prev * (100 - MAX_DROP_PCT))) ]; then
+              echo "::error::guard: $1 on the site would drop from $p_prev to $p_now (more than $MAX_DROP_PCT%); not publishing"; exit 1
+            fi
+            echo "guard ok: $1 $p_prev -> $p_now"
+          }
+          shrink "WordPress packages" '(.counts.plugins // 0) + (.counts.themes // 0)'
+          shrink "Python packages" '.counts.python // 0'
           # 2. scanned_ok, as a share of the scans attempted, must not drop by more than MAX_DROP_PCT
-          #    (relative) versus the previous build. Raw counts are not comparable between a full and an
-          #    incremental night, so the rate is compared; tiny nights are skipped.
-          read -r ok_now att_now < <(jq -r '[.counts.scanned_ok // 0, ((.counts.scanned_ok // 0) + (.counts.scan_failed // 0))] | @tsv' "$now")
-          read -r ok_prev att_prev < <(jq -r '[.counts.scanned_ok // 0, ((.counts.scanned_ok // 0) + (.counts.scan_failed // 0))] | @tsv' "$prev")
-          if [ "$att_now" -ge "$MIN_ATTEMPTS" ] && [ "$att_prev" -ge "$MIN_ATTEMPTS" ] \
-             && [ $((ok_now * att_prev * 100)) -lt $((ok_prev * att_now * (100 - MAX_DROP_PCT))) ]; then
-            echo "::error::guard: scan success fell from $ok_prev/$att_prev to $ok_now/$att_now (more than $MAX_DROP_PCT% lower); not publishing"; exit 1
-          fi
-          echo "guards ok: packages $p_prev -> $p_now, scanned_ok $ok_prev/$att_prev -> $ok_now/$att_now"
+          #    (relative) versus the previous build, per ecosystem. Raw counts are not comparable between a
+          #    full and an incremental night, so the rate is compared; tiny nights are skipped.
+          rate() { # NAME OK_FIELD FAILED_FIELD
+            local ok_now att_now ok_prev att_prev q
+            q="[.counts.$2 // 0, ((.counts.$2 // 0) + (.counts.$3 // 0))] | @tsv"
+            read -r ok_now att_now < <(jq -r "$q" "$now")
+            read -r ok_prev att_prev < <(jq -r "$q" "$prev")
+            if [ "$att_now" -ge "$MIN_ATTEMPTS" ] && [ "$att_prev" -ge "$MIN_ATTEMPTS" ] \
+               && [ $((ok_now * att_prev * 100)) -lt $((ok_prev * att_now * (100 - MAX_DROP_PCT))) ]; then
+              echo "::error::guard: $1 scan success fell from $ok_prev/$att_prev to $ok_now/$att_now (more than $MAX_DROP_PCT% lower); not publishing"; exit 1
+            fi
+            echo "guard ok: $1 scanned_ok $ok_prev/$att_prev -> $ok_now/$att_now"
+          }
+          rate WordPress scanned_ok scan_failed
+          rate Python python_scanned_ok python_scan_failed
 
       - name: Generate website (HTML pages, sitemap) from the merged results
         # Runs after the JSON validation above, so only our own engine writes HTML.
@@ -563,6 +714,13 @@ jobs:
                    v1/_meta.json v1/php-versions.json download/leapcheck-latest.zip; do
             [ -s "public/$f" ] || { echo "::error::generated site is missing $f; not publishing"; exit 1; }
           done
+          if [ -d public/v1/pypi ] && [ ! -s public/python/index.html ]; then
+            echo "::error::generated site is missing python/index.html; not publishing"; exit 1
+          fi
+          # Index gate for /python/: while LEAPCHECK_INDEX_PYTHON=none, no /python/ URL may be in the sitemap.
+          if [ "$LEAPCHECK_INDEX_PYTHON" = none ] && grep -q '<loc>[^<]*/python/' public/sitemap.xml; then
+            echo "::error::sitemap lists /python/ pages although LEAPCHECK_INDEX_PYTHON=none; not publishing"; exit 1
+          fi
           python3 -I -c 'import sys, xml.etree.ElementTree as ET
           r = ET.parse(sys.argv[1]).getroot()
           n = len(r.findall("{http://www.sitemaps.org/schemas/sitemap/0.9}url"))

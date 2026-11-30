@@ -54,11 +54,17 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Validate test corpus JSON
+      - name: Validate test corpus and list JSON
         working-directory: .
         run: |
           jq -e 'type == "array" and length > 0 and all(.[]; has("slug") and has("version") and has("kind") and has("why"))' \
             engine/tests/corpus.json > /dev/null
+          # PyPI list (scanned nightly): normalised names and numeric ranks only.
+          jq -e 'type == "array" and length > 0 and all(.[]; (.name | type == "string" and test("^[a-z0-9][a-z0-9-]{0,199}$")) and (.rank | type == "number"))' \
+            lists/top-pypi.json > /dev/null
+          # Python golden set (its shape is also checked by `cargo test`; verdicts in accuracy.yml).
+          jq -e 'type == "array" and length > 0 and all(.[]; has("name") and has("version") and has("expected") and has("why"))' \
+            engine/tests/golden/python/golden.json > /dev/null
 
   licences:
     name: Licences (cargo-deny)
@@ -150,6 +156,7 @@ jobs:
         working-directory: tools/php
         run: |
           mkdir -p "$RUNNER_TEMP/smoke"
+          # shellcheck disable=SC2016 # literal PHP source: $f and $a must not expand
           printf '<?php\n$f = create_function("$a", "return $a;");\n' > "$RUNNER_TEMP/smoke/bad.php"
           # phpcs exits non-zero when it finds issues; we expect it to find create_function().
           if vendor/bin/phpcs --standard=PHPCompatibility --runtime-set testVersion 8.4 --report=json "$RUNNER_TEMP/smoke/bad.php" > "$RUNNER_TEMP/smoke/out.json"; then

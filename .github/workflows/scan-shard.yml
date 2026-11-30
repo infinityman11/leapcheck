@@ -1,8 +1,11 @@
 # One pass of scan shards for the nightly scan (called by scan.yml, twice at most: the first pass and a
 # retry of the shards that failed). Not triggered on its own.
 #
-# Security model: see scan.yml and docs/ops/runbook.md section 5. Plugin code is untrusted: downloaded and
-# parsed, never executed. These jobs get a read-only GITHUB_TOKEN and no secrets. No `${{ }}` expressions
+# One matrix per ecosystem: `wordpress` (plugins and themes, todo.json, PHP tools) or `pypi` (PyPI packages,
+# todo-pypi.json, no PHP tools). Python artifacts and databases carry a "py-" prefix on the shard id.
+#
+# Security model: see scan.yml and docs/ops/runbook.md section 5. Plugin and package code is untrusted:
+# downloaded and parsed, never executed. These jobs get a read-only GITHUB_TOKEN and no secrets. No `${{ }}` expressions
 # inside run scripts: values reach the shell as environment variables only.
 name: Scan shards
 
@@ -18,7 +21,11 @@ on:
         type: string
         required: true
       targets:
-        description: "Comma-separated PHP targets, e.g. 8.3,8.4,8.5"
+        description: "Comma-separated targets of this ecosystem, e.g. 8.3,8.4,8.5 (wordpress) or 3.12,3.13,3.14 (pypi)"
+        type: string
+        required: true
+      ecosystem:
+        description: "wordpress (plugins and themes) or pypi"
         type: string
         required: true
       label:
@@ -40,10 +47,13 @@ jobs:
         shard: ${{ fromJSON(inputs.shards) }}
     env:
       SHARD: ${{ matrix.shard }}
+      # Unique across both matrices: "3" (WordPress) or "py-3" (Python); used in artifact and file names.
+      SHARD_ID: ${{ inputs.ecosystem == 'pypi' && 'py-' || '' }}${{ matrix.shard }}
       TOTAL: ${{ inputs.total }}
       TARGETS: ${{ inputs.targets }}
+      ECOSYSTEM: ${{ inputs.ecosystem }}
       # Each shard writes its own SQLite file; every leapcheck subcommand takes --db.
-      DB: data/shard-${{ matrix.shard }}.sqlite
+      DB: data/shard-${{ inputs.ecosystem == 'pypi' && 'py-' || '' }}${{ matrix.shard }}.sqlite
       # Stop starting new scans after this many minutes so export and upload always run before the
       # 330-minute job limit (one scan can take up to 20 min). Unstarted entries are picked up next night.
       SCAN_BUDGET_MIN: "290"
@@ -63,19 +73,23 @@ jobs:
           name: scan-plan
           path: ${{ runner.temp }}/plan
 
+      # PHP tools: WordPress shards only (PyPI scans do not use them).
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: inputs.ecosystem != 'pypi'
         with:
           php-version: "8.3"
           tools: composer:v2
           coverage: none
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: inputs.ecosystem != 'pypi'
         with:
           path: ~/.cache/composer/files
           key: composer-${{ runner.os }}-${{ hashFiles('tools/php/composer.lock') }}
           restore-keys: composer-${{ runner.os }}-
 
       - name: Install PHP tools
+        if: inputs.ecosystem != 'pypi'
         run: |
           cd tools/php
           composer install --no-plugins --no-interaction --no-progress --prefer-dist
@@ -87,12 +101,17 @@ jobs:
         # that keeps each /v1/{ecosystem}/{name}/ directory (incl. index.json) owned by exactly one shard.
         run: |
           [[ "$TARGETS" =~ ^[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+){0,5}$ ]] || { echo "::error::bad targets: $TARGETS"; exit 1; }
+          case "$ECOSYSTEM" in
+            wordpress) todo="$RUNNER_TEMP/plan/todo.json" ;;
+            pypi) todo="$RUNNER_TEMP/plan/todo-pypi.json" ;;
+            *) echo "::error::bad ecosystem: $ECOSYSTEM"; exit 1 ;;
+          esac
           jq -c --argjson shard "$SHARD" --argjson total "$TOTAL" '
             (map(.slug) | unique) as $slugs
             | [ $slugs | to_entries[] | select(.key % $total == $shard) | .value ] as $mine
             | map(select(.slug | IN($mine[])))
-            | .[]' "$RUNNER_TEMP/plan/todo.json" > "$RUNNER_TEMP/entries.jsonl"
-          echo "Shard $SHARD/$TOTAL: $(wc -l < "$RUNNER_TEMP/entries.jsonl") entries, targets $TARGETS"
+            | .[]' "$todo" > "$RUNNER_TEMP/entries.jsonl"
+          echo "$ECOSYSTEM shard $SHARD/$TOTAL: $(wc -l < "$RUNNER_TEMP/entries.jsonl") entries, targets $TARGETS"
 
       - name: Scan
         env:
@@ -120,7 +139,7 @@ jobs:
                     with z.open(i) as r, open(out, "wb") as w: shutil.copyfileobj(r, w)
         run: |
           mkdir -p data logs
-          log="logs/shard-$SHARD.jsonl"
+          log="logs/shard-$SHARD_ID.jsonl"
           ok=0; failed=0; deferred=0; release_zip=0; retried=0
           # release_zip entries: WordPress.org publishes this release only under its official download_link
           # (e.g. {slug}.zip when the stable tag is trunk). Download that link (HTTPS, downloads.wordpress.org
@@ -138,12 +157,16 @@ jobs:
             local rc=$?; rm -rf "$w"; return $rc
           }
           scan_once() {
-            if [ -n "$zip" ]; then scan_release_zip; else
+            if [ "$kind" = pypi ]; then
+              # PyPI: the engine resolves and downloads from pypi.org / files.pythonhosted.org (SHA-256 checked).
+              timeout 10m engine/target/release/leapcheck "${args[@]}"
+            elif [ -n "$zip" ]; then scan_release_zip; else
               timeout 20m engine/target/release/leapcheck scan-wp "${args[@]}"
             fi
           }
           # Up to 3 attempts per entry (2 retries, backoff 30 s then 90 s) for transient download or scan
-          # errors. Not retried: a timeout (would take another 20 min) or a 404 / unpublished version.
+          # errors. Not retried: a timeout (would take another 10-20 min), a 404 / unpublished version, or a
+          # PyPI release the engine cannot scan (no usable file, unsafe or oversized archive).
           # After the last attempt the entry is recorded as failed (a failed run in the DB) and the shard
           # goes on; only a mostly-failed shard turns red (last step).
           deadline=$((SECONDS + SCAN_BUDGET_MIN * 60))
@@ -153,14 +176,29 @@ jobs:
             version=$(jq -r '.version // empty' <<<"$entry")
             kind=$(jq -r '.kind // "plugin"' <<<"$entry")
             zip=$(jq -r '.zip // empty' <<<"$entry")
-            # Only accept WordPress.org-style slugs; the list is data, never shell.
-            if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,199}$ ]] || ! [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]{1,50}$ ]] || ! [[ "$kind" =~ ^(plugin|theme)$ ]]; then
+            rank=$(jq -r '.rank // empty' <<<"$entry")
+            # Only accept WordPress.org-style slugs / normalised PyPI names of this shard's ecosystem; the list
+            # is data, never shell.
+            if [ "$ECOSYSTEM" = pypi ]; then
+              valid=false
+              [ "$kind" = pypi ] && [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,199}$ ]] && [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._+!-]{1,64}$ ]] \
+                && [[ -z "$rank" || "$rank" =~ ^[0-9]{1,7}$ ]] && [ -z "$zip" ] && valid=true
+            else
+              valid=false
+              [[ "$kind" =~ ^(plugin|theme)$ ]] && [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,199}$ ]] && [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]{1,50}$ ]] && valid=true
+            fi
+            if [ "$valid" != true ]; then
               echo "::warning::skipping invalid entry: $entry"; failed=$((failed+1)); continue
             fi
             if [ -n "$zip" ] && { [ -z "$version" ] || ! [[ "$zip" =~ ^https://downloads\.wordpress\.org/${kind}/${slug}(\.[A-Za-z0-9._-]{1,60})?\.zip$ ]]; }; then
               echo "::warning::skipping entry with an unexpected download link: $entry"; failed=$((failed+1)); continue
             fi
-            args=(--db "$DB" --slug "$slug" --kind "$kind" --target "$TARGETS")
+            if [ "$kind" = pypi ]; then
+              args=(--db "$DB" scan-pypi --name "$slug" --target "$TARGETS")
+              [ -n "$rank" ] && args+=(--rank "$rank")
+            else
+              args=(--db "$DB" --slug "$slug" --kind "$kind" --target "$TARGETS")
+            fi
             [ -n "$version" ] && args+=(--version "$version")
             [ -n "$zip" ] && release_zip=$((release_zip+1))
             done_ok=false
@@ -170,7 +208,7 @@ jobs:
               cat "$RUNNER_TEMP/attempt.err" >> "$log"
               if [ "$rc" -eq 0 ]; then done_ok=true; break; fi
               [ "$rc" -eq 124 ] && break
-              grep -qE 'status code 404|is not published on WordPress\.org|WordPress\.org: ' "$RUNNER_TEMP/attempt.err" && break
+              grep -qE 'status code 404|is not published on WordPress\.org|WordPress\.org: |no pure-Python wheel or sdist|unsupported version string|invalid PyPI project name|invalid version|unsafe path in sdist|too many entries in sdist|unpacked size over limit' "$RUNNER_TEMP/attempt.err" && break
               if [ "$attempt" -lt 3 ]; then
                 retried=$((retried+1)); sleep $(( attempt == 1 ? 30 : 90 ))
               fi
@@ -178,14 +216,14 @@ jobs:
             if [ "$done_ok" = true ]; then ok=$((ok+1)); else
               failed=$((failed+1)); echo "::warning::scan failed after retries: $kind $slug ${version:-latest} (see $log)"
             fi
-            sleep 1 # be polite to downloads.wordpress.org
+            sleep 1 # be polite to downloads.wordpress.org / pypi.org
           done < "$RUNNER_TEMP/entries.jsonl"
           [ "$deferred" -eq 0 ] || echo "::warning::time budget reached: $deferred entries deferred to the next run"
           echo "ok=$ok failed=$failed deferred=$deferred release_zip=$release_zip retried_attempts=$retried"
           mkdir -p stats
-          jq -n --argjson shard "$SHARD" --argjson ok "$ok" --argjson failed "$failed" --argjson deferred "$deferred" \
+          jq -n --argjson shard "$SHARD" --arg eco "$ECOSYSTEM" --argjson ok "$ok" --argjson failed "$failed" --argjson deferred "$deferred" \
                 --argjson release_zip "$release_zip" --argjson retried "$retried" \
-            '{shard: $shard, ok: $ok, failed: $failed, deferred: $deferred, release_zip: $release_zip, retried_attempts: $retried}' > "stats/shard-$SHARD.json"
+            '{shard: $shard, ecosystem: $eco, ok: $ok, failed: $failed, deferred: $deferred, release_zip: $release_zip, retried_attempts: $retried}' > "stats/shard-$SHARD_ID.json"
           echo "SCAN_OK=$ok" >> "$GITHUB_ENV"
           echo "SCAN_FAILED=$failed" >> "$GITHUB_ENV"
 
@@ -195,16 +233,16 @@ jobs:
         run: |
           mkdir -p logs
           [ -f "$DB" ] || { echo "no database: nothing scanned"; exit 0; }
-          engine/target/release/leapcheck export --db "$DB" --out public 2>>"logs/shard-$SHARD.jsonl"
-          engine/target/release/leapcheck health --db "$DB" --hours 24 > "logs/health-shard-$SHARD.json" 2>>"logs/shard-$SHARD.jsonl" || true
-          engine/target/release/leapcheck runs --db "$DB" --failed --limit 500 > "logs/failed-runs-shard-$SHARD.txt" 2>>"logs/shard-$SHARD.jsonl" || true
+          engine/target/release/leapcheck export --db "$DB" --out public 2>>"logs/shard-$SHARD_ID.jsonl"
+          engine/target/release/leapcheck health --db "$DB" --hours 24 > "logs/health-shard-$SHARD_ID.json" 2>>"logs/shard-$SHARD_ID.jsonl" || true
+          engine/target/release/leapcheck runs --db "$DB" --failed --limit 500 > "logs/failed-runs-shard-$SHARD_ID.txt" 2>>"logs/shard-$SHARD_ID.jsonl" || true
 
       # A retried shard replaces the artifacts of its first attempt (overwrite).
       - name: Upload exported JSON
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: public-shard-${{ matrix.shard }}
+          name: public-shard-${{ env.SHARD_ID }}
           path: public/
           retention-days: 3
           if-no-files-found: warn
@@ -214,7 +252,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: stats-shard-${{ matrix.shard }}
+          name: stats-shard-${{ env.SHARD_ID }}
           path: stats/
           retention-days: 14
           if-no-files-found: ignore
@@ -224,7 +262,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: traces-shard-${{ matrix.shard }}
+          name: traces-shard-${{ env.SHARD_ID }}
           path: |
             ${{ env.DB }}
             logs/
@@ -239,5 +277,5 @@ jobs:
         run: |
           total=$((SCAN_OK + SCAN_FAILED))
           if [ "$total" -gt 0 ] && [ $((SCAN_FAILED * 2)) -gt "$total" ]; then
-            echo "::error::$SCAN_FAILED of $total scans failed in shard $SHARD"; exit 1
+            echo "::error::$SCAN_FAILED of $total scans failed in $ECOSYSTEM shard $SHARD"; exit 1
           fi

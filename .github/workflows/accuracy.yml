@@ -1,5 +1,6 @@
-# Accuracy gate: scan the hand-verified golden corpus (engine/tests/golden/golden.json) and fail on any
-# change of verdict. Runs on every change to the engine, its rules or the PHP analysis tools.
+# Accuracy gate: scan the hand-verified golden corpora (PHP: engine/tests/golden/golden.json; Python:
+# engine/tests/golden/python/golden.json) and fail on any change of verdict. Runs on every change to the
+# engine (golden sets included), its rules or the PHP analysis tools.
 name: Accuracy gate
 
 on:
@@ -79,3 +80,28 @@ jobs:
             ${{ runner.temp }}/golden/logs/
           retention-days: 14
           if-no-files-found: ignore
+
+  golden-python:
+    name: Golden corpus, Python (accuracy gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock') }}
+          restore-keys: cargo-release-${{ runner.os }}-
+      - name: Scan the Python golden set from PyPI and compare verdicts
+        # Network test (pypi.org, files.pythonhosted.org): the packages in engine/tests/golden/python/golden.json
+        # at their pinned versions, hand-checked verdicts for Python 3.12, 3.13 and 3.14.
+        run: cargo test --manifest-path engine/Cargo.toml --release --locked golden_verdicts -- --ignored

@@ -1,6 +1,6 @@
 # Python (PyPI) nightly scan: workflow changes to apply
 
-Status: **not wired yet.** The engine side is done (`leapcheck scan-pypi`, export to
+Status: **wired on 2026-11-30** (`scan.yml`, `scan-shard.yml`, `ci.yml`, `accuracy.yml`; operations in `docs/ops/runbook.md` section 2). Differences from the spec below: Python runs in its own shard matrix (`todo-pypi.json`, `PY_SHARDS`), `engine/src/detect.rs` is **not** excluded from `PY_ENGINE_PATHS` (Python uses `detect::attribute` and `detect::ver_cmp`), `engine/src/site.rs` is excluded from both path lists, the plan records `python_engine_sha` / `python_targets` separately, and `PY_MAX_RANK` caps the list. Previous status: not wired. The engine side is done (`leapcheck scan-pypi`, export to
 `/v1/pypi/{name}/{version}.json`, `/python/` pages). This page lists the exact changes to
 `.github/workflows/scan.yml` and `.github/workflows/scan-shard.yml` that make the nightly scan cover
 `lists/top-pypi.json`. Apply them in one pull request, after the current workflow work is merged.
