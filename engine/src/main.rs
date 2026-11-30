@@ -374,7 +374,10 @@ fn scan_root(cli: &Cli, conn: &Connection, run: &trace::Run, eco: &str, name: &s
     let analyzer = run.step("locate_analyzer", || php::PhpCompatibility::locate(&cli.php_tools))?;
     run.set_meta(None, Some(&format!("{} | {}", analyzer.id(), analyzer.version())))?;
 
-    let components = run.step("detect_components", || Ok(detect::dedupe_components(detect::components(root, &rules))))?;
+    // Findings are attributed with every library copy found (e.g. phpseclib 1's Math/ and Crypt/
+    // folders, or three copies of one parser); the stored list is then deduplicated.
+    let all_components = run.step("detect_components", || Ok(detect::components(root, &rules)))?;
+    let components = detect::dedupe_components(all_components.clone());
     let requirements = run.step("detect_requirements", || Ok(detect::requirements(root, &rules)))?;
     let encoded = count_encoded(root);
     if encoded > 0 {
@@ -385,7 +388,7 @@ fn scan_root(cli: &Cli, conn: &Connection, run: &trace::Run, eco: &str, name: &s
     for t in targets {
         let mut findings = run.step(&format!("analyze:php:{t}"), || analyzer.analyze(root, t))?;
         for f in findings.iter_mut() {
-            f.component = detect::attribute(&f.file, &components);
+            f.component = detect::attribute(&f.file, &components).or_else(|| detect::attribute(&f.file, &all_components));
         }
         detect::post_process(root, &cli.rules, &mut findings);
         rules.apply_not_reached(name, version, &mut findings);

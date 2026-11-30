@@ -23,6 +23,11 @@ struct SignatureRule {
     /// libraries whose version file sits below the library root).
     #[serde(default)]
     root_up: usize,
+    /// Optional: `"file"` makes the component path the matched file itself, for libraries that
+    /// are one file copied into a folder that also holds the package's own code (TGMPA in a
+    /// theme's `inc/`, a single-file predis). The folder would otherwise count as bundled code.
+    #[serde(default)]
+    path: Option<String>,
 }
 
 /// One compiled signature rule.
@@ -32,6 +37,7 @@ struct Signature {
     version: Regex,
     content: Option<Regex>,
     root_up: usize,
+    single_file: bool,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +96,9 @@ impl Rules {
         for s in sigs {
             let content = s.content_regex.as_deref().map(Regex::new).transpose();
             match (Regex::new(&s.match_file_regex), Regex::new(&s.version_regex), content) {
-                (Ok(file), Ok(version), Ok(content)) => signatures.push(Signature { name: s.name, file, version, content, root_up: s.root_up }),
+                (Ok(file), Ok(version), Ok(content)) if s.path.as_deref().map_or(true, |p| p == "file") => {
+                    signatures.push(Signature { name: s.name, file, version, content, root_up: s.root_up, single_file: s.path.is_some() })
+                }
                 _ => eprintln!("{{\"level\":\"warn\",\"msg\":\"invalid signature rule\",\"rule\":\"{}\"}}", s.name),
             }
         }
@@ -218,6 +226,9 @@ pub fn components(root: &Path, rules: &Rules) -> Vec<Component> {
                     }
                     if sig.root_up > 0 && dir.is_empty() {
                         continue; // a library root above its folder cannot be the whole package
+                    }
+                    if sig.single_file {
+                        dir = r.clone();
                     }
                     add(Component { name: sig.name.clone(), version, kind: "php".into(), path: dir, detection: "signature".into(), known_vulnerabilities: 0 });
                 }
@@ -854,7 +865,8 @@ struct VarGuard {
 /// with no `||`, `&&`, `and`, `or`, `xor` or `?` in it (`$v = PHP_VERSION_ID < 80000;`,
 /// `$v = (\LIBXML_VERSION < 20900);`, `$has = function_exists('x');`).
 fn var_guard(lines: &[String], i: usize) -> Option<VarGuard> {
-    let cond = Regex::new(r"\b(?:else\s*)?if\s*\(\s*(!\s*)?\$([a-z_][a-z0-9_]*)\s*(\)|&&)").unwrap();
+    // `if ($v)`, `if ($v && ...)`, also `if ($v == true && ...)` / `if ($v === true)`.
+    let cond = Regex::new(r"\b(?:else\s*)?if\s*\(\s*(!\s*)?\$([a-z_][a-z0-9_]*)\s*(?:===?\s*(?:true|1)\s*)?(\)|&&)").unwrap();
     let c = cond.captures(&lines[i])?;
     let var = c.get(2).unwrap();
     let name = regex::escape(var.as_str());
@@ -862,7 +874,12 @@ fn var_guard(lines: &[String], i: usize) -> Option<VarGuard> {
     let combined = Regex::new(r"\|\||&&|\?|\b(and|or|xor)\b").unwrap();
     for k in (i.saturating_sub(300)..i).rev() {
         let Some(a) = assign.captures_iter(&lines[k]).last() else { continue };
-        let expr = a[1].trim().trim_start_matches(|ch: char| ch == '(' || ch.is_whitespace()).to_string();
+        let mut expr = a[1].trim().trim_start_matches(|ch: char| ch == '(' || ch.is_whitespace()).to_string();
+        // A flag set to true only inside a check: `$x = false; if (function_exists('f')) { $x = true; }`
+        // (the PayPal IPN sample). The flag then holds that check.
+        if expr == "true" || expr == "1" {
+            expr = flag_check(lines, k)?;
+        }
         if combined.is_match(&expr) {
             return None;
         }
@@ -871,12 +888,157 @@ fn var_guard(lines: &[String], i: usize) -> Option<VarGuard> {
     None
 }
 
+/// A single feature or version check written as `if (<check>)`, at the start of the condition and
+/// with nothing else in it: the check's text (lower case), and whether it is negated.
+fn sole_if_check(line: &str) -> Option<(String, usize)> {
+    let head = Regex::new(r"\b(?:else\s*)?if\s*\(").unwrap();
+    let m = head.find(line)?;
+    let b = line.as_bytes();
+    let (mut depth, mut quote, mut k) = (1i32, None::<u8>, m.end());
+    while k < b.len() {
+        let ch = b[k];
+        match quote {
+            Some(_) if ch == b'\\' => k += 1,
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None => match ch {
+                b'\'' | b'"' => quote = Some(ch),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            },
+        }
+        k += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let cond = line[m.end()..k].trim().to_string();
+    let feature = Regex::new(r#"^(!\s*)?\\?(function_exists|extension_loaded|defined|class_exists|is_callable)\s*\(\s*['"][^'"]+['"]\s*\)$"#).unwrap();
+    let version = Regex::new(&format!("^(!\\s*)?\\(?\\s*({VERSION_GUARD})")).unwrap();
+    let combined = Regex::new(r"\|\||&&|\?|\b(and|or|xor)\b").unwrap();
+    if combined.is_match(&cond) || !(feature.is_match(&cond) || version.is_match(&cond)) {
+        return None;
+    }
+    Some((cond, k + 1))
+}
+
+/// For a `$flag = true;` on line `k`: the check whose block (or braceless body) holds it, when
+/// that `if` sits at most 3 lines above.
+fn flag_check(lines: &[String], k: usize) -> Option<String> {
+    for j in (k.saturating_sub(3)..=k).rev() {
+        let Some((check, end)) = sole_if_check(&lines[j]) else { continue };
+        if j == k {
+            return Some(check); // `if (check) $flag = true;`
+        }
+        let w = walk(lines, j, end, k);
+        let braceless_next = w.region != Region::InBlock && k == j + 1 && !lines[j].trim_end().ends_with(';') && !lines[j].contains('{');
+        return (w.region == Region::InBlock || braceless_next).then_some(check);
+    }
+    None
+}
+
+/// Constants that hold a PHP version or feature check, from the whole package (lower-case name ->
+/// the check, lower case): `define('C', version_compare(PHP_VERSION, '7.0', '>='))`, or
+/// `if (<check>) { define('C', true); } else { define('C', false); }`. A constant defined true in
+/// more than one place, or outside such a check, is left out.
+fn constant_checks(root: &Path) -> BTreeMap<String, String> {
+    let direct = Regex::new(&format!(r#"\bdefine\s*\(\s*['"]([a-z_][a-z0-9_]*)['"]\s*,\s*((?:{VERSION_GUARD})[^;]*)\)\s*;"#)).unwrap();
+    let flag = Regex::new(r#"\bdefine\s*\(\s*['"]([a-z_][a-z0-9_]*)['"]\s*,\s*(true|false|1|0)\s*\)"#).unwrap();
+    let any_def = Regex::new(r#"\bdefine\s*\(\s*['"]([a-z_][a-z0-9_]*)['"]\s*,"#).unwrap();
+    let combined = Regex::new(r"\|\||&&|\?|\b(and|or|xor)\b").unwrap();
+    let mut found: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut note = |name: &str, expr: Option<String>| {
+        found.entry(name.to_string()).and_modify(|e| {
+            if *e != expr {
+                *e = None;
+            }
+        }).or_insert(expr);
+    };
+    for e in WalkDir::new(root).sort_by_file_name().into_iter().filter_map(|e| e.ok()).filter(|e| e.path().extension().map_or(false, |x| x == "php" || x == "inc")) {
+        let Ok(raw) = std::fs::read_to_string(e.path()) else { continue };
+        if !raw.contains("define") {
+            continue;
+        }
+        let lines: Vec<String> = strip_comments(&raw).lines().map(|l| l.to_lowercase()).collect();
+        for (k, l) in lines.iter().enumerate() {
+            for c in any_def.captures_iter(l) {
+                let name = c[1].to_string();
+                if let Some(d) = direct.captures(l).filter(|d| d[1] == name) {
+                    let expr = d[2].trim().to_string();
+                    note(&name, (!combined.is_match(&expr)).then_some(expr));
+                    continue;
+                }
+                let Some(fl) = flag.captures(l).filter(|f| f[1] == name) else {
+                    note(&name, None);
+                    continue;
+                };
+                let truthy = matches!(&fl[2], "true" | "1");
+                // The nearest `if (<check>)` above (3 lines), and which branch holds this define.
+                let mut ctx = None;
+                for j in (k.saturating_sub(3)..k).rev() {
+                    if let Some((check, end)) = sole_if_check(&lines[j]) {
+                        ctx = match walk(&lines, j, end, k).region {
+                            Region::InBlock => Some((check, true)),
+                            Region::InElse => Some((check, false)),
+                            _ => None,
+                        };
+                        break;
+                    }
+                }
+                // Also `} else {` directly above: the else branch of the check above it.
+                if ctx.is_none() && k > 0 && lines[k - 1].contains("else") {
+                    for j in (k.saturating_sub(4)..k - 1).rev() {
+                        if let Some((check, end)) = sole_if_check(&lines[j]) {
+                            if walk(&lines, j, end, k).region == Region::InElse {
+                                ctx = Some((check, false));
+                            }
+                            break;
+                        }
+                    }
+                }
+                match ctx {
+                    // true when the check holds (or when it fails, for the else branch)
+                    Some((check, in_if)) if truthy => note(&name, Some(if in_if { check } else { format!("!{check}") })),
+                    Some(_) => {} // the false side adds nothing
+                    None if truthy => note(&name, None),
+                    None => {}
+                }
+            }
+        }
+    }
+    found.into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
+}
+
+/// `if (C)` / `if (!C && ...)` / `if (C === true)` where the constant C holds a check (see
+/// `constant_checks`).
+fn const_guard(lines: &[String], i: usize, consts: &BTreeMap<String, String>) -> Option<VarGuard> {
+    if consts.is_empty() {
+        return None;
+    }
+    let cond = Regex::new(r"\b(?:else\s*)?if\s*\(\s*(!\s*)?\\?([a-z_][a-z0-9_]*)\s*(?:===?\s*true\s*)?(\)|&&)").unwrap();
+    let c = cond.captures(&lines[i])?;
+    let name = c.get(2).unwrap();
+    let before = &lines[i][..name.start()];
+    if before.ends_with('$') || before.ends_with("->") || before.ends_with("::") {
+        return None;
+    }
+    let expr = consts.get(name.as_str())?.clone();
+    Some(VarGuard { start: name.start(), end: name.end(), negated: c.get(1).is_some(), and: &c[3] == "&&", expr })
+}
+
 /// Like `apply_guards`, for the given severities (the scan pipeline uses errors and warnings).
 pub fn apply_guards_to(root: &Path, findings: &mut [crate::model::Finding], severities: &[&str]) {
     let version_guard = Regex::new(&format!("(?i)({VERSION_GUARD}|libxml_version\\s*([<>]=?|===?))")).unwrap();
     let dyn_exists = Regex::new(r"(!\s*)?\\?function_exists\s*\(\s*\$(?:this->)?([a-z0-9_]+)\s*\)").unwrap();
     let core_exists = Regex::new(r#"(!\s*)?\\?function_exists\s*\(\s*['"]\\{0,2}([a-z0-9_]+)['"]\s*\)"#).unwrap();
     let mut cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut consts: Option<BTreeMap<String, String>> = None;
     for f in findings.iter_mut().filter(|f| severities.contains(&f.severity.as_str())) {
         let lines = cache.entry(f.file.clone()).or_insert_with(|| {
             std::fs::read_to_string(root.join(&f.file))
@@ -991,7 +1153,13 @@ pub fn apply_guards_to(root: &Path, findings: &mut [crate::model::Finding], seve
             // The check is held in a variable: `$v = version_compare(PHP_VERSION, '8.0.0', '<');`
             // or `$has = function_exists('x');`, then `if ($v) {` / `if ($v && ...) {`.
             if pos_end.is_none() && neg_end.is_none() && ver.is_none() && new_only.is_none() {
-                if let Some(g) = var_guard(lines, i) {
+                let g = var_guard(lines, i).or_else(|| {
+                    if !Regex::new(r"\bif\s*\(\s*!?\s*\\?[a-z_]").unwrap().is_match(&lines[i]) {
+                        return None;
+                    }
+                    const_guard(lines, i, consts.get_or_insert_with(|| constant_checks(root)))
+                });
+                if let Some(g) = g {
                     let ident_hit = ident_re.as_ref().and_then(|re| re.captures(&g.expr)).filter(|c| {
                         // The whole expression must be the check itself.
                         c.get(0).unwrap().start() == 0 && !other_core(&g.expr, c.get(0).unwrap().end(), ident.as_deref().unwrap_or(""))
@@ -1433,9 +1601,11 @@ pub fn apply_suppressions(rules_dir: &Path, findings: &mut Vec<crate::model::Fin
 ///    call resolves to that function.
 ///  - `ForbiddenThisUseContexts.Global` on `global ${$this->name}` (a dynamic variable name).
 ///  - `InternalInterfaces.datetimeinterfaceFound` on an interface that extends DateTimeInterface.
-///  - `define()` with a third argument that is literally `false` (PHP 8 only rejects `true`).
+///  - `define()` with a third argument that is literally `false` (nothing changes; a truthy value
+///    makes PHP 8 warn and ignore it, see rules/suppressions.json).
 ///  - `InternalInterfaces.throwableFound` on `class X extends Y implements Throwable` (valid).
 ///  - `RemovedImplodeFlexibleParamOrder` when the second argument is an array literal.
+///
 /// It also lowers to info:
 ///  - `NewLateStaticBinding.OutsideClassScope` in a file that declares no class/trait/enum (a
 ///    template included from a class method);
@@ -1520,7 +1690,7 @@ pub fn drop_rule_misreads(root: &Path, findings: &mut Vec<crate::model::Finding>
             let Some((_, l)) = line_at(&t, i) else { return Keep };
             match define_third_arg(l).map(|a| a.to_lowercase()) {
                 Some(a) if a == "false" || a == "\\false" => return Drop,
-                Some(a) if a.starts_with('$') => return Info("the third argument is passed through from a variable; PHP 8 only rejects the value true"),
+                Some(a) if a.starts_with('$') => return Info("the third argument is passed through from a variable; when it is true, PHP 8 only warns and ignores it"),
                 _ => {}
             }
             return Keep;
@@ -2053,6 +2223,280 @@ pub fn apply_version_selected_files(root: &Path, findings: &mut [crate::model::F
     }
 }
 
+/// Lower-case code view of PHP text (comments already stripped): string literals, heredocs and
+/// HTML outside `<?php ... ?>` become spaces (quotes kept), non-ASCII bytes too, so braces in
+/// strings or inline HTML/JS never count. Same byte length as the input.
+fn code_mask(t: &str) -> Vec<u8> {
+    let b = t.as_bytes();
+    let n = b.len();
+    let mut out = b.to_ascii_lowercase();
+    let (mut i, mut html) = (0usize, true);
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    while i < n {
+        if html {
+            if b[i..].starts_with(b"<?") {
+                html = false;
+                i += 2;
+                continue;
+            }
+            if b[i] != b'\n' {
+                out[i] = b' ';
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'?' if b.get(i + 1) == Some(&b'>') => {
+                html = true;
+                i += 2;
+            }
+            q @ (b'\'' | b'"' | b'`') => {
+                i += 1;
+                while i < n && b[i] != q {
+                    if b[i] == b'\\' && i + 1 < n {
+                        if b[i + 1] != b'\n' {
+                            out[i + 1] = b' ';
+                        }
+                        out[i] = b' ';
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'<' if b[i..].starts_with(b"<<<") => {
+                let mut j = i + 3;
+                while j < n && (b[j] == b' ' || b[j] == b'\t' || b[j] == b'\'' || b[j] == b'"') {
+                    j += 1;
+                }
+                let s0 = j;
+                while j < n && ident(b[j]) {
+                    j += 1;
+                }
+                let id = &b[s0..j];
+                if id.is_empty() {
+                    i += 3;
+                    continue;
+                }
+                // Body until a line whose first non-blank text is the identifier.
+                let mut k = j;
+                loop {
+                    while k < n && b[k] != b'\n' {
+                        if !b[k].is_ascii_whitespace() {
+                            out[k] = b' ';
+                        }
+                        k += 1;
+                    }
+                    if k >= n {
+                        break;
+                    }
+                    k += 1;
+                    let mut m = k;
+                    while m < n && (b[m] == b' ' || b[m] == b'\t') {
+                        m += 1;
+                    }
+                    if b[m..].starts_with(id) && !b.get(m + id.len()).map_or(false, |&c| ident(c)) {
+                        k = m + id.len();
+                        break;
+                    }
+                }
+                i = k;
+            }
+            c => {
+                if !c.is_ascii() {
+                    out[i] = b' ';
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Index of the bracket that closes the one opened at `open` in masked code.
+fn match_forward(m: &[u8], open: usize, o: u8, c: u8) -> Option<usize> {
+    let mut depth = 0i64;
+    for (k, &ch) in m.iter().enumerate().skip(open) {
+        if ch == o {
+            depth += 1;
+        } else if ch == c {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// A named function or method declaration with a body.
+struct FnDecl {
+    name: String,
+    /// Byte where `function` starts, and the bytes of the body's braces.
+    start: usize,
+    close: usize,
+}
+
+/// A class, trait, interface or enum: name, extended/implemented names, and body braces.
+struct TypeDecl {
+    parents: Vec<String>,
+    open: usize,
+    close: usize,
+}
+
+fn declarations(m: &[u8]) -> (Vec<FnDecl>, Vec<TypeDecl>) {
+    let text = String::from_utf8_lossy(m);
+    let fn_re = Regex::new(r"\bfunction\b\s*&?\s*([a-z_][a-z0-9_]*)\s*\(").unwrap();
+    let ty_re = Regex::new(r"\b(class|trait|interface|enum)\s+([a-z_][a-z0-9_]*)\b([^{;]*)\{").unwrap();
+    let names = Regex::new(r"[a-z_\\][a-z0-9_\\]*").unwrap();
+    let mut fns = vec![];
+    for c in fn_re.captures_iter(&text) {
+        let whole = c.get(0).unwrap();
+        let Some(pc) = match_forward(m, whole.end() - 1, b'(', b')') else { continue };
+        let mut k = pc + 1;
+        while k < m.len() && m[k] != b'{' && m[k] != b';' {
+            k += 1;
+        }
+        if k >= m.len() || m[k] != b'{' {
+            continue; // abstract or interface method
+        }
+        let Some(close) = match_forward(m, k, b'{', b'}') else { continue };
+        fns.push(FnDecl { name: c[1].to_string(), start: whole.start(), close });
+    }
+    let mut tys = vec![];
+    for c in ty_re.captures_iter(&text) {
+        let whole = c.get(0).unwrap();
+        let before = text[..whole.start()].trim_end();
+        if before.ends_with("::") || before.ends_with("->") || matches!(&c[2], "extends" | "implements") {
+            continue;
+        }
+        let parents = c[3]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let parents: Vec<String> = names
+            .find_iter(&parents)
+            .map(|x| x.as_str().trim_start_matches('\\').rsplit('\\').next().unwrap_or("").to_string())
+            .filter(|x| !x.is_empty() && x != "extends" && x != "implements")
+            .collect();
+        let open = whole.end() - 1;
+        let Some(close) = match_forward(m, open, b'{', b'}') else { continue };
+        tys.push(TypeDecl { parents, open, close });
+    }
+    (fns, tys)
+}
+
+/// Errors in code that nothing in the package refers to become warnings: the enclosing named
+/// function or method has no other mention anywhere in the package's PHP (a call, a hook or
+/// callback string, `new`, an interface that declares it...). This is conservative:
+///  - a method of a class that extends or implements something the package does not declare
+///    (e.g. `WP_Widget`) is kept, since that outside code may call it;
+///  - magic methods are kept (PHP calls them), except `__debugInfo` (only var_dump() does);
+///  - a name that string pieces could build at run time (`'prefix_' . $x . '_suffix'`) is kept
+///    when the pieces cover more than half of it (a plugin's short own prefix alone does not);
+///  - top-level code is kept.
+///
+/// A file that no other file names, and whose functions are all also declared in another file (a
+/// `-php52` variant next to the one that is loaded), has its errors become info.
+/// It never makes a page "compatible" on its own: function-level findings stay warnings.
+pub fn apply_unreferenced_code(root: &Path, findings: &mut [crate::model::Finding]) {
+    if !findings.iter().any(|f| f.severity == "error" && f.line > 0) {
+        return;
+    }
+    let files: Vec<(String, String)> = WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().map_or(false, |x| x == "php" || x == "inc" || x == "phtml"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok().map(|t| (rel(root, e.path()), strip_comments(&t))))
+        .collect();
+    let pkg: String = files.iter().map(|(_, t)| t.to_lowercase()).collect::<Vec<_>>().join("\n");
+    // String pieces that can build a name at run time: 'prefix_' . $x, "prefix_{$x}", . '_suffix'.
+    let pre_re = Regex::new(r#"['"]([a-z0-9_]{3,})(?:['"]\s*\.|\{?\$)"#).unwrap();
+    let suf_re = Regex::new(r#"(?:\.\s*['"]|\})([a-z0-9_]{3,})['"]"#).unwrap();
+    let prefixes: std::collections::BTreeSet<String> = pre_re.captures_iter(&pkg).map(|c| c[1].to_string()).collect();
+    let suffixes: std::collections::BTreeSet<String> = suf_re.captures_iter(&pkg).map(|c| c[1].to_string()).collect();
+    let type_names: std::collections::BTreeSet<String> = Regex::new(r"\b(?:class|trait|interface|enum)\s+([a-z_][a-z0-9_]*)")
+        .unwrap()
+        .captures_iter(&pkg)
+        .map(|c| c[1].to_string())
+        .collect();
+    let mut refs: BTreeMap<String, bool> = BTreeMap::new();
+    let mut referenced = |name: &str| -> bool {
+        *refs.entry(name.to_string()).or_insert_with(|| {
+            // A plugin's own short prefix (`'wptouch_' . $x`) says little; a piece that, with a
+            // matching suffix, covers more than half of the name could build it.
+            let pre = prefixes.iter().filter(|p| name.starts_with(p.as_str()) && name != p.as_str()).map(|p| p.len()).max().unwrap_or(0);
+            let suf = suffixes.iter().filter(|x| name.ends_with(x.as_str()) && name != x.as_str()).map(|x| x.len()).max().unwrap_or(0);
+            if (pre + suf) * 2 > name.len() {
+                return true;
+            }
+            let word = Regex::new(&format!(r"(?:^|[^a-z0-9_$])({})(?:[^a-z0-9_]|$)", regex::escape(name))).unwrap();
+            // Declarations with a body; an abstract or interface declaration (ending in `;`) is
+            // a reference, since code may call the method through that type.
+            let decl = Regex::new(&format!(r"\bfunction\b\s*&?\s*{}\s*\([^;{{]*\{{", regex::escape(name))).unwrap();
+            let total = pkg.lines().filter(|l| l.contains(name)).map(|l| word.find_iter(l).count()).sum::<usize>();
+            let decls = decl.find_iter(&pkg).count();
+            total > decls
+        })
+    };
+    let mut parsed: BTreeMap<String, (Vec<u8>, Vec<FnDecl>, Vec<TypeDecl>)> = BTreeMap::new();
+    let mut variant_file: BTreeMap<String, bool> = BTreeMap::new();
+    for f in findings.iter_mut().filter(|f| f.severity == "error" && f.line > 0) {
+        let Some((_, text)) = files.iter().find(|(p, _)| *p == f.file) else { continue };
+        let (mask, fns, tys) = parsed.entry(f.file.clone()).or_insert_with(|| {
+            let m = code_mask(text);
+            let (a, b) = declarations(&m);
+            (m, a, b)
+        });
+        // 1. A whole file that is an unused variant of another file.
+        let variant = *variant_file.entry(f.file.clone()).or_insert_with(|| {
+            let base = f.file.rsplit('/').next().unwrap_or(&f.file).to_lowercase();
+            let top: Vec<&FnDecl> = fns.iter().filter(|d| !tys.iter().any(|t| t.open < d.start && d.start < t.close)).collect();
+            if top.is_empty() || files.iter().any(|(p, t)| *p != f.file && t.to_lowercase().contains(&base)) {
+                return false;
+            }
+            top.iter().all(|d| {
+                let decl = Regex::new(&format!(r"(?i)\bfunction\b\s*&?\s*{}\s*\(", regex::escape(&d.name))).unwrap();
+                files.iter().any(|(p, t)| *p != f.file && decl.is_match(t))
+            })
+        });
+        if variant {
+            f.severity = "info".into();
+            f.confidence = "low".into();
+            f.message = format!("In a file no other file loads (its functions are also declared in another file, which is the one used): {}", f.message);
+            continue;
+        }
+        // 2. The innermost named function around the finding line.
+        let Some((off, _)) = line_at(text, f.line as usize - 1) else { continue };
+        let Some(d) = fns.iter().filter(|d| d.start <= off + 1 && off <= d.close).max_by_key(|d| d.start) else { continue };
+        let _ = &mask;
+        let name = d.name.clone();
+        if name.starts_with("__") && name != "__debuginfo" {
+            continue;
+        }
+        if let Some(t) = tys.iter().filter(|t| t.open < d.start && d.start < t.close).max_by_key(|t| t.open) {
+            if name != "__debuginfo" && t.parents.iter().any(|p| !type_names.contains(p)) {
+                continue; // outside code (e.g. WordPress core) may call this method
+            }
+        }
+        if name != "__debuginfo" && referenced(&name) {
+            continue;
+        }
+        f.severity = "warning".into();
+        f.confidence = "low".into();
+        f.message = if name == "__debuginfo" {
+            format!("In __debugInfo(), which only var_dump() and similar debug output call: {}", f.message)
+        } else {
+            format!("In code nothing in this package calls ({name}() is never referenced), so it may never run: {}", f.message)
+        };
+    }
+}
+
 /// Every post-processing step the scanner runs on analyzer output, in order.
 pub fn post_process(root: &Path, rules_dir: &Path, findings: &mut Vec<crate::model::Finding>) {
     dedupe_findings(findings);
@@ -2063,6 +2507,7 @@ pub fn post_process(root: &Path, rules_dir: &Path, findings: &mut Vec<crate::mod
     apply_fallbacks(root, findings);
     apply_package_context(root, findings);
     apply_wp_polyfills(root, rules_dir, findings);
+    apply_unreferenced_code(root, findings);
     pair_extension_findings(findings);
 }
 

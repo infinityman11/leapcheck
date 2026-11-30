@@ -6,6 +6,42 @@
     "reason": "polyfill file: it only declares the class or function when PHP does not have it yet, so it is skipped on newer PHP"
   },
   {
+    "rule_id": "PHPCompatibility.Constants.NewConstants.t_*Found",
+    "path_regex": "(^|/)nikic/php-parser/lib/PhpParser/",
+    "action": "info",
+    "reason": "nikic/php-parser defines every token constant that PHP lacks (compatibility_tokens.php, loaded by its Lexer), so this works on every PHP version"
+  },
+  {
+    "rule_id": "PHPCompatibility.Operators.ChangedConcatOperatorPrecedence.Found",
+    "path_regex": ".*",
+    "action": "warning",
+    "reason": "PHP 8 evaluates + and - before '.'; the result can differ from PHP 7, but nothing stops"
+  },
+  {
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctionParameters.define_case_insensitive*",
+    "path_regex": ".*",
+    "action": "warning",
+    "reason": "PHP 8 ignores the third argument with a warning and still defines the constant; only code that uses the constant in a different letter case is affected"
+  },
+  {
+    "rule_id": "PHPCompatibility.FunctionDeclarations.NonStaticMagicMethods.*MethodVisibility",
+    "path_regex": ".*",
+    "action": "warning",
+    "reason": "PHP 8 reports a non-public magic method with a warning when the class is compiled; the code still runs"
+  },
+  {
+    "rule_id": "PHPCompatibility.MethodUse.ForbiddenToStringParameters.Passed",
+    "path_regex": ".*",
+    "action": "warning",
+    "reason": "a __toString() method written in PHP ignores extra arguments, so this is valid there; only the built-in __toString() of PHP's own classes (such as Exception) rejects the argument"
+  },
+  {
+    "rule_id": "PHPCompatibility.Lists.AssignmentOrder.Affected",
+    "path_regex": ".*",
+    "action": "info",
+    "reason": "PHP 7.0 changed the order list() assigns in; code that runs on PHP 7 or 8 today already has this behaviour, so the upgrade changes nothing"
+  },
+  {
     "rule_id": "PHPCompatibility.Interfaces.InternalInterfaces.datetimeinterfaceFound",
     "path_regex": "(?i)CarbonInterface\\.php$",
     "reason": "Carbon's CarbonInterface is an interface that extends DateTimeInterface, which is valid PHP. Only classes may not implement DateTimeInterface directly; Carbon's classes extend DateTime/DateTimeImmutable."

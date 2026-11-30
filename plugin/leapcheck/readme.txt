@@ -4,7 +4,7 @@ Tags: php, php 8, compatibility, upgrade, php version
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.2
+Stable tag: 0.2.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,10 @@ LeapCheck privacy policy: https://leapcheck.vercel.app/privacy/ . The service is
 Shows needed PHP extensions, library conflicts between plugins, and closest-version results.
 
 == Changelog ==
+
+= 0.2.3 =
+* Results with errors now read "Possible errors found (being verified)" while the scanner's error results are being re-checked.
+* Results for PHP versions newer than the scanner's rules (currently PHP 8.6) are not shown yet.
 
 = 0.2.2 =
 * Readme: the FAQ now states exactly what each request reveals (plugin or theme slug, version, and the web server's IP address), matching the Privacy section.

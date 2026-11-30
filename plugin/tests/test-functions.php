@@ -20,6 +20,9 @@ $GLOBALS['lc_transients'] = array();
 $GLOBALS['lc_http']       = array(); // url => array( code ) | array( code, body ) | 'neterror'.
 $GLOBALS['lc_requests']   = array();
 
+function __( $text, $domain = 'default' ) {
+	return $text;
+}
 function apply_filters( $hook, $value ) {
 	return $value;
 }
@@ -373,6 +376,11 @@ check( 'targets: result with a php:8.6 target still parses', is_array( $parsed_8
 check( 'targets: the plugin reports only its known targets', array( '8.3', '8.4', '8.5' ) === leapcheck_targets() );
 check( 'targets: php:8.6 is not among them', ! in_array( '8.6', leapcheck_targets(), true ) );
 check( 'targets: known target unaffected by the extra one', 'compatible' === leapcheck_item_verdict( array( 'status' => 'ok', 'data' => $parsed_86 ), '8.4' ) );
+
+// ---- Wording: "breaks" is shown as possible errors while results are being verified ----
+check( 'wording: breaks results are provisional', true === LEAPCHECK_BREAKS_PROVISIONAL );
+check( 'wording: breaks label says possible errors, being verified', 'Possible errors found (being verified)' === leapcheck_breaks_label() );
+check( 'wording: breaks verdict value in the data is unchanged', 'breaks' === leapcheck_item_verdict( array( 'status' => 'ok', 'data' => leapcheck_parse_result( json_decode( result_json( 'b', '1.0', 'breaks' ), true ) ) ), '8.4' ) );
 
 echo $failures ? "\n$failures failure(s)\n" : "\nAll tests passed\n";
 exit( $failures ? 1 : 0 );

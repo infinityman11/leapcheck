@@ -194,11 +194,12 @@
     "name": "tgm-plugin-activation",
     "match_file_regex": "(?i)(^|/)class-tgm-plugin-activation\\.php$",
     "version_regex": "TGMPA_VERSION\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
-    "notes": "TGM Plugin Activation (mostly in themes). 2.6.1 has been the last release since 2016.",
+    "notes": "TGM Plugin Activation (mostly in themes). 2.6.1 has been the last release since 2016. path=file: the component is the matched file only, so the package's own code in the same folder is not treated as bundled.",
     "verified_in": [
       "vantage theme@1.20.33 (inc/class-tgm-plugin-activation.php, 2.6.1)",
       "virtue theme@3.4.15 (lib/class-tgm-plugin-activation.php, 2.6.1)"
-    ]
+    ],
+    "path": "file"
   },
   {
     "name": "kirki",
@@ -289,20 +290,22 @@
     "name": "parsedown",
     "match_file_regex": "(^|/)Parsedown\\.php$",
     "version_regex": "const\\s+version\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
-    "notes": "erusev/parsedown. 1.7.4 emits deprecations on PHP 8.x.",
+    "notes": "erusev/parsedown. 1.7.4 emits deprecations on PHP 8.x. path=file: the component is the matched file only, so the package's own code in the same folder is not treated as bundled.",
     "verified_in": [
       "wp-githuber-md@1.17.0 (vendor/erusev/parsedown/Parsedown.php, 1.7.4)",
       "wp-rss-aggregator@5.6.0 (1.7.4)"
-    ]
+    ],
+    "path": "file"
   },
   {
     "name": "mobile-detect",
     "match_file_regex": "(^|/)Mobile_Detect\\.php$",
     "version_regex": "const\\s+VERSION\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
-    "notes": "serbanghita/Mobile-Detect 2.x. The 3.x/4.x layout (src/MobileDetect.php) is not covered (UNVERIFIED).",
+    "notes": "serbanghita/Mobile-Detect 2.x. The 3.x/4.x layout (src/MobileDetect.php) is not covered (UNVERIFIED). path=file: the component is the matched file only, so the package's own code in the same folder is not treated as bundled.",
     "verified_in": [
       "ad-inserter@2.8.20 (includes/mobiledetect/Mobile_Detect.php, 2.8.36)"
-    ]
+    ],
+    "path": "file"
   },
   {
     "name": "getid3",
@@ -373,10 +376,11 @@
     "match_file_regex": "(^|/)(class-)?ftp\\.php$",
     "content_regex": "\\bclass\\s+ftp_base\\b",
     "version_regex": "(\\b\\B)",
-    "notes": "PemFTP (Alexey Dotsenko's FTP class: ftp_base plus ftp/ftp_pure/ftp_sockets), also shipped in WordPress core as wp-admin/includes/class-ftp.php. Presence-only: copies carry no version. The generic file name is why content_regex requires the ftp_base class.",
+    "notes": "PemFTP (Alexey Dotsenko's FTP class: ftp_base plus ftp/ftp_pure/ftp_sockets), also shipped in WordPress core as wp-admin/includes/class-ftp.php. Presence-only: copies carry no version. The generic file name is why content_regex requires the ftp_base class. path=file: the component is the matched file only, so the package's own code in the same folder is not treated as bundled.",
     "verified_in": [
       "backuply@1.6.0 (lib/ftp.php, class ftp_base at line 11, renamed BACKUPLY_* constants)"
-    ]
+    ],
+    "path": "file"
   },
   {
     "name": "html_quickform2",
@@ -408,6 +412,183 @@
     "notes": "A whole phpMyAdmin copy (5.x layout). root_up 2: the component path is the phpMyAdmin root above libraries/classes/. Its vendor/ libraries are reported separately from vendor/composer/installed.json.",
     "verified_in": [
       "wp-phpmyadmin-extension@5.2.3.03 (lib/phpMyAdmin/libraries/classes/Version.php, 5.2.3)"
+    ]
+  },
+  {
+    "name": "facebook-php-business-sdk",
+    "match_file_regex": "(^|/)FacebookAds/ApiConfig\\.php$",
+    "content_regex": "namespace\\s+(?:[A-Za-z0-9_]+\\\\)*FacebookAds\\s*;",
+    "version_regex": "SDKVersion\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
+    "notes": "Facebook (Meta) Business SDK for PHP, also copied under a prefixed namespace (FacebookPixelPlugin\\FacebookAds). Component path is the FacebookAds folder.",
+    "verified_in": [
+      "official-facebook-pixel@5.2.2 (FacebookAds/ApiConfig.php, 23.0.2)"
+    ]
+  },
+  {
+    "name": "predis",
+    "match_file_regex": "(?i)(^|/)predis\\.php$",
+    "content_regex": "namespace\\s+Predis\\\\",
+    "version_regex": "const\\s+VERSION\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
+    "path": "file",
+    "notes": "predis/predis built as one file (predis.php) and copied next to the package's own code. path=file: only that file is the component, so the package's own files in the same folder are not treated as bundled.",
+    "verified_in": [
+      "nginx-helper@2.4.1 (admin/predis.php)",
+      "lwscache@2.9 (admin/predis.php)",
+      "wpbase-cache@5.5.7 (includes/predis.php)"
+    ]
+  },
+  {
+    "name": "adminer",
+    "match_file_regex": "(?i)(^|/)[^/]*adminer[^/]*\\.php$",
+    "content_regex": "Adminer - Compact database management",
+    "version_regex": "\\$VERSION\\s*=\\s*\"(\\d[0-9A-Za-z.\\-]*)\"",
+    "path": "file",
+    "notes": "Adminer (single minified file). It picks its database driver with extension_loaded(), so mysql_*/oci_* code of other drivers is not reached on a MySQL site. path=file.",
+    "verified_in": [
+      "pexlechris-adminer@4.3.4.1 (inc/adminer.php, 5.4.2)"
+    ]
+  },
+  {
+    "name": "aws-sdk-php",
+    "match_file_regex": "(^|/)src/Sdk\\.php$",
+    "content_regex": "namespace\\s+(?:[A-Za-z0-9_]+\\\\)*Aws\\s*;",
+    "version_regex": "const\\s+VERSION\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
+    "root_up": 1,
+    "notes": "AWS SDK for PHP v3 in a renamed or prefixed folder (lib/mcloud-aws/aws-sdk-php/src/Sdk.php, namespace MediaCloud\\Vendor\\Aws). The component path is the SDK root (the folder above src/).",
+    "verified_in": [
+      "ilab-media-tools@4.7.5 (lib/mcloud-aws/aws-sdk-php/src/Sdk.php, 3.211.1)"
+    ]
+  },
+  {
+    "name": "jmespath",
+    "match_file_regex": "(^|/)JmesPath/Env\\.php$",
+    "content_regex": "namespace\\s+(?:[A-Za-z0-9_]+\\\\)*JmesPath\\s*;",
+    "version_regex": "(\\b\\B)",
+    "notes": "mtdowling/jmespath.php, shipped with the AWS SDK v3 (often next to it, e.g. vendor_amazon/JmesPath). Presence-only.",
+    "verified_in": [
+      "yaysmtp@2.7.9 (vendor_amazon/JmesPath/Env.php)",
+      "smtp-amazon-ses@1.9.2 (vendor_amazon/JmesPath/Env.php)"
+    ]
+  },
+  {
+    "name": "aws-sdk-php-v2",
+    "match_file_regex": "(^|/)Aws/Common/Aws\\.php$",
+    "content_regex": "namespace\\s+(?:[A-Za-z0-9_]+\\\\)*Aws\\\\Common\\s*;",
+    "version_regex": "const\\s+VERSION\\s*=\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
+    "root_up": 1,
+    "notes": "AWS SDK for PHP v2 (end of support). The component path is the Aws folder above Common/.",
+    "verified_in": [
+      "amazon-web-services@1.0.6 (vendor/aws/Aws/Common/Aws.php, 2.8.31)"
+    ]
+  },
+  {
+    "name": "minify",
+    "match_file_regex": "(^|/)lib/Minify\\.php$",
+    "content_regex": "(?m)^\\s*class\\s+Minify\\b",
+    "version_regex": "const\\s+VERSION\\s*=\\s*['\\\"]?(\\d[0-9A-Za-z.\\-]*)",
+    "root_up": 0,
+    "notes": "mrclay/minify 2.x (min/lib/Minify.php with HTTP/, FirePHP.php, JSMin.php...). The component path is the lib folder.",
+    "verified_in": [
+      "wp-super-minify@2.0.1 (includes/min/lib/Minify.php, 3)"
+    ]
+  },
+  {
+    "name": "quickbooks-php-devkit",
+    "match_file_regex": "(^|/)QuickBooks\\.php$",
+    "content_regex": "QUICKBOOKS_BASEDIR",
+    "version_regex": "QUICKBOOKS_PACKAGE_VERSION['\\\"]\\s*,\\s*['\\\"](\\d[0-9A-Za-z.\\-]*)['\\\"]",
+    "notes": "consolibyte/quickbooks-php (QuickBooks PHP DevKit). Ships many drivers (MSSQL, SQLite, OAuth v1) that a MySQL site does not load.",
+    "verified_in": [
+      "myworks-woo-sync-for-quickbooks-online@3.0.3 (includes/lib/quickbooks-lib/QuickBooks.php, 3.0)"
+    ]
+  },
+  {
+    "name": "phpseclib",
+    "match_file_regex": "(^|/)Math/BigInteger\\.php$",
+    "content_regex": "\\bclass\\s+Math_BigInteger\\b",
+    "version_regex": "(\\b\\B)",
+    "notes": "phpseclib 1.x (PEAR-style class names) without a phpseclib/ parent folder: the Math folder. Presence-only.",
+    "verified_in": [
+      "wpvivid-imgoptim@0.9.25 (includes/Math/BigInteger.php)",
+      "comments-import-export-woocommerce@2.5.4 (includes/vendor/sftp-modules/phpseclib/Math/BigInteger.php)"
+    ]
+  },
+  {
+    "name": "phpseclib",
+    "match_file_regex": "(^|/)Crypt/Base\\.php$",
+    "content_regex": "\\bclass\\s+Crypt_Base\\b",
+    "version_regex": "(\\b\\B)",
+    "notes": "phpseclib 1.x Crypt folder (class Crypt_Base). Presence-only.",
+    "verified_in": [
+      "wpvivid-imgoptim@0.9.25 (includes/Crypt/Base.php)"
+    ]
+  },
+  {
+    "name": "phpquery",
+    "match_file_regex": "(?i)(^|/)[^/]*query[^/]*\\.php$",
+    "content_regex": "@package\\s+phpQuery\\b",
+    "version_regex": "@version\\s+(\\d[0-9A-Za-z.\\-]*)",
+    "path": "file",
+    "notes": "phpQuery 0.9.x (single-file build, often renamed). path=file.",
+    "verified_in": [
+      "wp-appbox@4.5.13 (inc/queryelements.php, 0.9.5)"
+    ]
+  },
+  {
+    "name": "services-json",
+    "match_file_regex": "(?i)(^|/)[^/]*json[^/]*\\.php$",
+    "content_regex": "\\bclass\\s+Services_JSON\\b",
+    "version_regex": "(\\b\\B)",
+    "path": "file",
+    "notes": "PEAR Services_JSON, a pure-PHP json_encode/json_decode for PHP < 5.2. Usually included only when json_decode() is missing. path=file.",
+    "verified_in": [
+      "zopim-live-chat@1.4.18 (includes/JSON.php)",
+      "website-monetization-by-magenet@1.0.29.3 (JSON.php)"
+    ]
+  },
+  {
+    "name": "php-imap2",
+    "match_file_regex": "(^|/)Imap2/bootstrap\\.php$",
+    "content_regex": "PHP IMAP2 package",
+    "version_regex": "(\\b\\B)",
+    "notes": "javanile/php-imap2: defines imap_* functions and constants when ext-imap is missing. Presence-only.",
+    "verified_in": [
+      "acymailing@11.1.2 (back/Libraries/Imap2/bootstrap.php)"
+    ]
+  },
+  {
+    "name": "cocur/slugify",
+    "match_file_regex": "(^|/)Slugify\\.php$",
+    "content_regex": "namespace\\s+(?:[A-Za-z0-9_]+\\\\)*Cocur\\\\Slugify\\s*;",
+    "version_regex": "(\\b\\B)",
+    "notes": "cocur/slugify. Presence-only.",
+    "verified_in": [
+      "visual-portfolio@3.12.1 (vendors/slugify/Slugify.php)"
+    ]
+  },
+  {
+    "name": "nikic/php-parser",
+    "match_file_regex": "(^|/)lib/PhpParser/Lexer\\.php$",
+    "content_regex": "namespace\\s+(?:[A-Za-z0-9_]+\\\\)*PhpParser\\s*;",
+    "version_regex": "(\\b\\B)",
+    "root_up": 2,
+    "notes": "nikic/php-parser in any copy (vendor-prefixed/, several lib/php-X/vendor/ copies). The component path is the package root, two folders above lib/PhpParser/. Copies with composer metadata are also found by installed.json.",
+    "verified_in": [
+      "uichemy@5.9.0 (vendor-prefixed/nikic/php-parser/lib/PhpParser/Lexer.php)",
+      "wp-console@2.6.0 (lib/php-8.4/vendor/nikic/php-parser/lib/PhpParser/Lexer.php)"
+    ]
+  },
+  {
+    "name": "tareq1988/wordpress-settings-api-class",
+    "match_file_regex": "(^|/)class[.-][\\w.-]*settings[.-]api\\.php$",
+    "content_regex": "create_function\\(\\s*''\\s*,\\s*'echo \"'\\s*\\.\\s*str_replace\\(",
+    "version_regex": "(\\b\\B)",
+    "path": "file",
+    "notes": "Copies (renamed per plugin) of the WordPress Settings API class by Tareq Hasan. Its create_function() only runs for settings sections with a 'desc'. Matched only on that old create_function() line. path=file: the class usually sits in the plugin's own includes/ folder.",
+    "verified_in": [
+      "granular-controls-for-elementor@1.0.5 (settings/class.settings-api.php)",
+      "maintenance-page@1.0.9 (includes/admin/class-settings-api.php)",
+      "eu-cookie-law-compliance@1.0.3 (includes/admin/settings/class-settings-api.php)"
     ]
   }
 ]

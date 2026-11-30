@@ -16,7 +16,7 @@ version, so bump it when a rule changes and re-scan the affected packages.
 | `php-rule-coverage.json` | Newest PHP version the PHP rules cover in full; newer targets are shown as "early results" on the site | LeapCheck | our own judgement (see its `notes`) |
 | `wp-polyfills.json` | New PHP functions WordPress core defines itself on older PHP (`wp-includes/compat.php`) | LeapCheck | WordPress core source (GPL), function names and versions only |
 
-Current contents (v1, 2026-11-21): **41 PHP signatures, 25 extensions, 76 RetireJS library entries (798 vulnerability records)**.
+Current contents (2026-11-30): **57 PHP signatures, 25 extensions, 76 RetireJS library entries (798 vulnerability records)**.
 
 ---
 
@@ -40,6 +40,7 @@ Current contents (v1, 2026-11-21): **41 PHP signatures, 25 extensions, 76 Retire
 | `notes` | no | Ignored by the engine. Explains the rule and its known gaps. |
 | `content_regex` | no | The first 64 KB of the matched file must also match this regex. Use it when the file name is generic (`ftp.php`, `Version.php`). |
 | `root_up` | no | Number of folders above the matched file's folder to use as the component path (default 0), for version files that sit below the library root (`libraries/classes/Version.php` in phpMyAdmin). |
+| `path` | no | `"file"`: the component path is the matched file itself, not its folder. Use it for one-file libraries copied next to the package's own code (TGMPA in a theme's `inc/` or root, a single-file predis or Adminer), so that the package's own files in that folder are not treated as bundled library code. Any other value makes the rule invalid. |
 | `verified_in` | no | Ignored by the engine. Where the rule was checked: `slug@version (path, version found)`. |
 
 Conventions:
@@ -49,7 +50,7 @@ Conventions:
   the whole file and the scan stops with an error.
 - Rust `regex` has no look-around and no backreferences. Use `(?i)` only when folder case really
   varies between copies (it causes false matches otherwise, e.g. Kirki's `src/Kirki.php` class file).
-- The component's `path` in results is the matched file's folder. One component per
+- The component's `path` in results is the matched file's folder (or the file, with `"path": "file"`). One component per
   `(name, folder)`, so two copies of one library in one plugin are both reported.
 - A rule matching a plugin's own main file (e.g. `kirki.php` in the Kirki plugin itself) reports
   the plugin as a component of itself. This is harmless but must be ignored in public copy.
@@ -60,7 +61,7 @@ phpmailer, tcpdf, fpdf, mpdf, dompdf*, guzzle (6+), guzzle3, twig, simplepie, ph
 monolog (major only), carbon*, freemius, action-scheduler, cmb2, redux-framework (4.x), reduxcore (3.x),
 titan-framework, tgm-plugin-activation, kirki, carbon-fields, stripe-php, paypal-rest-sdk,
 google-api-client, aws-sdk-php (v3: version usually unknown, see below; v1.x via sdk.class.php), requests, htmlpurifier, phpseclib*,
-parsedown, mobile-detect, getid3, scssphp, scssphp-legacy, lessphp, less.php, pemftp*, html_quickform2*, xhprof*, phpmyadmin.
+parsedown, mobile-detect, getid3, scssphp, scssphp-legacy, lessphp, less.php, pemftp*, html_quickform2*, xhprof*, phpmyadmin, facebook-php-business-sdk, predis (single file), adminer, aws-sdk-php (renamed folders), jmespath, aws-sdk-php-v2, minify, quickbooks-php-devkit, phpseclib 1.x (Math/, Crypt/), phpquery, services-json, php-imap2, cocur/slugify, nikic/php-parser, tareq1988/wordpress-settings-api-class.
 `*` = presence-only (no version in source).
 
 **Not included because they could not be verified** in the packages downloaded (no WordPress.org copy found

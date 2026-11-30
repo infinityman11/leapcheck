@@ -146,7 +146,7 @@ function leapcheck_verdict_label( $verdict ) {
 		case 'issues':
 			return array( '⚠️', __( 'Issues', 'leapcheck' ) );
 		case 'breaks':
-			return array( '❌', __( 'Errors found', 'leapcheck' ) );
+			return array( '❌', leapcheck_breaks_label() );
 		case 'unknown':
 			return array( '❓', __( 'Could not be scanned', 'leapcheck' ) );
 		case 'missing':
@@ -307,8 +307,13 @@ function leapcheck_render_summary( array $rows ) {
 				switch ( $sum['state'] ) {
 					case 'breaks':
 						$icon = '❌';
-						/* translators: 1: PHP version, 2: number of items */
-						$text = sprintf( _n( 'Safe to upgrade to PHP %1$s? Check first: %2$d plugin or theme in use has errors that may stop some features.', 'Safe to upgrade to PHP %1$s? Check first: %2$d plugins or themes in use have errors that may stop some features.', $sum['breaks'], 'leapcheck' ), $target, $sum['breaks'] );
+						if ( LEAPCHECK_BREAKS_PROVISIONAL ) {
+							/* translators: 1: PHP version, 2: number of items */
+							$text = sprintf( _n( 'Safe to upgrade to PHP %1$s? Check first: %2$d plugin or theme in use has possible errors (being verified) that may stop some features.', 'Safe to upgrade to PHP %1$s? Check first: %2$d plugins or themes in use have possible errors (being verified) that may stop some features.', $sum['breaks'], 'leapcheck' ), $target, $sum['breaks'] );
+						} else {
+							/* translators: 1: PHP version, 2: number of items */
+							$text = sprintf( _n( 'Safe to upgrade to PHP %1$s? Check first: %2$d plugin or theme in use has errors that may stop some features.', 'Safe to upgrade to PHP %1$s? Check first: %2$d plugins or themes in use have errors that may stop some features.', $sum['breaks'], 'leapcheck' ), $target, $sum['breaks'] );
+						}
 						break;
 					case 'issues':
 						$icon = '⚠️';

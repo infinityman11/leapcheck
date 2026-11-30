@@ -633,8 +633,27 @@ fn new_php_version_branch_is_not_a_guard() {
 
 const P: &str = "PHPCompatibility.";
 
-/// Full scan post-processing, exactly as `scan_root` runs it.
+/// Full scan post-processing, exactly as `scan_root` runs it. The functions in these small fixtures stand for code the
+/// plugin really runs, so a caller file that names each declared function is added first;
+/// otherwise the unreferenced-code pass would lower every error in them. Tests of that pass
+/// (`r5_*`) use `full_as_is`.
 fn full(root: &Path, findings: &mut Vec<Finding>) {
+    let decl = regex::Regex::new(r"(?i)\bfunction\b\s*&?\s*([a-z_][a-z0-9_]*)\s*\(").unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for e in walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+        if let Ok(t) = std::fs::read_to_string(e.path()) {
+            names.extend(decl.captures_iter(&t).map(|c| c[1].to_string()));
+        }
+    }
+    let caller = root.join("zz-test-callers.php");
+    let body: String = names.iter().map(|n| format!("$x->{n}();\n")).collect();
+    std::fs::write(&caller, format!("<?php\n{body}")).unwrap();
+    detect::post_process(root, &rules_dir(), findings);
+    let _ = std::fs::remove_file(caller);
+}
+
+/// The full pipeline on the fixture exactly as written.
+fn full_as_is(root: &Path, findings: &mut Vec<Finding>) {
     detect::post_process(root, &rules_dir(), findings);
 }
 
@@ -1160,7 +1179,9 @@ fn n7_define_third_argument_false_or_variable() {
     let mut fs = vec![pf(r, "error", "plugin.php", 2), pf(r, "error", "plugin.php", 3), pf(r, "error", "plugin.php", 4)];
     full(fx.path(), &mut fs);
     let got: Vec<(u32, &str)> = fs.iter().map(|f| (f.line, f.severity.as_str())).collect();
-    assert_eq!(got, vec![(3, "info"), (4, "error")]);
+    // A truthy third argument: PHP 8 warns, ignores it and still defines the constant (checked on
+    // PHP 8.3.6), so it is a warning, not an error (rules/suppressions.json).
+    assert_eq!(got, vec![(3, "info"), (4, "warning")]);
 }
 
 #[test]
@@ -1677,7 +1698,7 @@ fn n26_bundled_ftp_class_is_a_component() {
         // Same file name, not the FTP class: no component.
         .file("other/ftp.php", "<?php\nfunction my_ftp() {}\n");
     let comps = detect::dedupe_components(detect::components(fx.path(), &rules()));
-    assert_eq!(comps.iter().map(|c| format!("{} {}", c.name, c.path)).collect::<Vec<_>>(), vec!["pemftp lib"]);
+    assert_eq!(comps.iter().map(|c| format!("{} {}", c.name, c.path)).collect::<Vec<_>>(), vec!["pemftp lib/ftp.php"]);
     let mut fs = vec![pfm("FunctionUse.RemovedFunctions.eachDeprecatedRemoved", "error", "lib/ftp.php", 7, EACH_MSG)];
     for f in fs.iter_mut() {
         f.component = detect::attribute(&f.file, &comps);
@@ -2025,6 +2046,271 @@ fn r4_intl_successor_constant_ternary_inside_intl_check_is_guarded() {
         let fx = Fixture::new("r4intln").file("a.php", &s);
         let mut fs = vec![pfm(rule, "error", "a.php", line_of(&s, "INTL_IDNA_VARIANT_2003"), msg)];
         full(fx.path(), &mut fs);
+        assert_eq!(fs[0].severity, "error", "{s} {}", fs[0].message);
+    }
+}
+
+// ---------- round 5 (ACC-1e): library signatures, PHP 8 warnings, flag/constant guards,
+// unreferenced code, single-file component paths ----------
+
+/// Components found in a fixture, as "name path".
+fn comp_paths(root: &Path) -> Vec<String> {
+    detect::components(root, &rules()).iter().filter(|c| c.kind == "php").map(|c| format!("{} {}", c.name, c.path)).collect()
+}
+
+#[test]
+fn r5_r2_hidden_library_signatures() {
+    let fx = Fixture::new("r5sig")
+        // nginx-helper 2.4.1: single-file predis next to the plugin's own purger classes.
+        .file("admin/predis.php", "<?php // phpcs:disable\n/*\n * This file is part of the Predis package.\n */\nnamespace Predis\\Command;\ninterface CommandInterface {}\n")
+        .file("admin/class-predis-purger.php", "<?php\nclass Predis_Purger { function c() { return new Predis\\Client(); } }\n")
+        // official-facebook-pixel 5.2.2: Facebook Business SDK under a prefixed namespace.
+        .file("FacebookAds/ApiConfig.php", "<?php\nnamespace FacebookPixelPlugin\\FacebookAds;\nclass ApiConfig {\n  const APIVersion = '23.0';\n  const SDKVersion = '23.0.2';\n}\n")
+        // pexlechris-adminer: minified Adminer.
+        .file("inc/adminer.php", "<?php\n/** Adminer - Compact database management\n* @link https://www.adminer.org/\n*/\n$VERSION=\"5.4.2\";\n")
+        // yaysmtp: AWS SDK v3 phar layout with JmesPath next to it.
+        .file("vendor_amazon/JmesPath/Env.php", "<?php\nnamespace YaySMTP\\Aws3\\JmesPath;\nfinal class Env {}\n")
+        // ilab-media-tools: SDK v3 in a renamed folder.
+        .file("lib/mcloud-aws/aws-sdk-php/src/Sdk.php", "<?php\nnamespace MediaCloud\\Vendor\\Aws;\nclass Sdk { const VERSION = '3.211.1'; }\n")
+        // amazon-web-services: SDK v2.
+        .file("vendor/aws/Aws/Common/Aws.php", "<?php\nnamespace Aws\\Common;\nclass Aws extends ServiceBuilder { const VERSION = '2.8.31'; }\n")
+        // wp-super-minify: mrclay/minify 2.x.
+        .file("includes/min/lib/Minify.php", "<?php\n/**\n * Class Minify\n */\nclass Minify {\n    const VERSION = 3;\n}\n")
+        // myworks: QuickBooks PHP DevKit.
+        .file("includes/lib/quickbooks-lib/QuickBooks.php", "<?php\ndefine('QUICKBOOKS_BASEDIR', dirname(__FILE__));\ndefine('QUICKBOOKS_PACKAGE_VERSION', '3.0');\n")
+        // wpvivid-imgoptim: phpseclib 1 without a phpseclib/ parent, next to the plugin's own files.
+        .file("includes/Math/BigInteger.php", "<?php\nclass Math_BigInteger {}\n")
+        .file("includes/Crypt/Base.php", "<?php\nclass Crypt_Base {}\n")
+        .file("includes/class-wpvivid-imgoptim.php", "<?php\nclass WPvivid_ImgOptim {}\n")
+        // wp-appbox: renamed single-file phpQuery.
+        .file("inc/queryelements.php", "<?php\n/**\n * @version 0.9.5\n * @package phpQuery\n */\nabstract class phpQuery {}\n")
+        // zopim-live-chat: Services_JSON.
+        .file("includes/JSON.php", "<?php\nclass Services_JSON {}\n")
+        // acymailing: javanile/php-imap2.
+        .file("back/Libraries/Imap2/bootstrap.php", "<?php\n/*\n * This file is part of the PHP IMAP2 package.\n */\n")
+        // visual-portfolio: cocur/slugify.
+        .file("vendors/slugify/Slugify.php", "<?php\nnamespace Cocur\\Slugify;\nclass Slugify {}\n")
+        // uichemy: php-parser under vendor-prefixed/.
+        .file("vendor-prefixed/nikic/php-parser/lib/PhpParser/Lexer.php", "<?php\nnamespace UiChemy\\Deps\\PhpParser;\nclass Lexer {}\n")
+        // maintenance-page: renamed copy of the WordPress Settings API class.
+        .file("includes/admin/class-settings-api.php", "<?php\nclass MP_Settings_API {\n  function show_forms() {\n    $callback = create_function('', 'echo \"' . str_replace('\"', '\\\"', $section['desc']) . '\";');\n  }\n}\n");
+    let got = comp_paths(fx.path());
+    for want in [
+        "predis admin/predis.php",
+        "facebook-php-business-sdk FacebookAds",
+        "adminer inc/adminer.php",
+        "jmespath vendor_amazon/JmesPath",
+        "aws-sdk-php lib/mcloud-aws/aws-sdk-php",
+        "aws-sdk-php-v2 vendor/aws/Aws",
+        "minify includes/min/lib",
+        "quickbooks-php-devkit includes/lib/quickbooks-lib",
+        "phpseclib includes/Math",
+        "phpseclib includes/Crypt",
+        "phpquery inc/queryelements.php",
+        "services-json includes/JSON.php",
+        "php-imap2 back/Libraries/Imap2",
+        "cocur/slugify vendors/slugify",
+        "nikic/php-parser vendor-prefixed/nikic/php-parser",
+        "tareq1988/wordpress-settings-api-class includes/admin/class-settings-api.php",
+    ] {
+        assert!(got.iter().any(|g| g == want), "missing {want:?} in {got:?}");
+    }
+    let comps = detect::components(fx.path(), &rules());
+    // Single-file libraries do not swallow the package's own files next to them.
+    assert_eq!(detect::attribute("admin/class-predis-purger.php", &comps), None);
+    assert_eq!(detect::attribute("includes/class-wpvivid-imgoptim.php", &comps), None);
+    assert!(detect::attribute("admin/predis.php", &comps).is_some());
+    // An error only in the bundled predis copy: issues, not breaks (nginx-helper 200k).
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.eachDeprecatedRemoved", "error", "admin/predis.php", 6)];
+    fs[0].component = detect::attribute(&fs[0].file, &comps);
+    assert_eq!(verdict_of(&fs), "issues");
+}
+
+#[test]
+fn r5_r12_tgmpa_path_is_the_file_not_the_theme_folder() {
+    // one-page-express / mesmerize: TGMPA at the theme root or in inc/ next to the theme's own code.
+    let tgm = "<?php\nclass TGM_Plugin_Activation {\n  const TGMPA_VERSION = '2.6.1';\n  function x() { return each($a); }\n}\n";
+    let fx = Fixture::new("r5tgm")
+        .file("class-tgm-plugin-activation.php", tgm)
+        .file("inc/class-tgm-plugin-activation.php", tgm)
+        .file("inc/theme-setup.php", "<?php\nfunction t_setup() { $c = create_function('', 'return 1;'); }\nadd_action('after_setup_theme', 't_setup');\n")
+        .file("functions.php", "<?php\nrequire 'inc/theme-setup.php';\n");
+    let mut got = comp_paths(fx.path());
+    got.sort();
+    assert_eq!(got, vec!["tgm-plugin-activation class-tgm-plugin-activation.php", "tgm-plugin-activation inc/class-tgm-plugin-activation.php"]);
+    let comps = detect::components(fx.path(), &rules());
+    // A real error in the theme's own inc/ code is not hidden as bundled code: it still breaks.
+    let mut own = vec![pf("FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved", "error", "inc/theme-setup.php", 2)];
+    for f in own.iter_mut() {
+        f.component = detect::attribute(&f.file, &comps);
+    }
+    assert_eq!(own[0].component, None);
+    full(fx.path(), &mut own);
+    assert_eq!(verdict_of(&own), "breaks");
+    // An error inside TGMPA itself is still bundled.
+    assert!(detect::attribute("inc/class-tgm-plugin-activation.php", &comps).is_some());
+    assert!(detect::attribute("functions.php", &comps).is_none());
+}
+
+#[test]
+fn r5_r6_r8_r9_php8_warnings_are_not_errors() {
+    let fx = Fixture::new("r5sup")
+        .file("a.php", "<?php\n$tab = 'chartdiv' . $i + 1 . $tab_id;\n")
+        .file("vendor-prefixed/nikic/php-parser/lib/PhpParser/Lexer/TokenEmulator/VoidCastEmulator.php", "<?php\nnamespace X\\PhpParser\\Lexer\\TokenEmulator;\nfinal class VoidCastEmulator { public function getTokenId(): int { return \\T_VOID_CAST; } }\n")
+        .file("own.php", "<?php\n$t = T_VOID_CAST;\n")
+        .file("b.php", "<?php\nclass Restrict_Widgets { private function __wakeup() {} }\n")
+        .file("c.php", "<?php\nreturn $s->__toString(true);\n")
+        .file("d.php", "<?php\nlist($unused, $response['code'], $unused) = explode(' ', $line);\n");
+    let mut fs = vec![
+        pf("Operators.ChangedConcatOperatorPrecedence.Found", "error", "a.php", 2),
+        pf("Constants.NewConstants.t_void_castFound", "error", "vendor-prefixed/nikic/php-parser/lib/PhpParser/Lexer/TokenEmulator/VoidCastEmulator.php", 3),
+        pf("Constants.NewConstants.t_void_castFound", "error", "own.php", 2),
+        pf("FunctionDeclarations.NonStaticMagicMethods.__wakeupMethodVisibility", "error", "b.php", 2),
+        pf("MethodUse.ForbiddenToStringParameters.Passed", "error", "c.php", 2),
+        pf("Lists.AssignmentOrder.Affected", "error", "d.php", 2),
+    ];
+    full(fx.path(), &mut fs);
+    let got: Vec<(&str, &str)> = fs.iter().map(|f| (f.file.as_str(), f.severity.as_str())).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("a.php", "warning"),
+            ("vendor-prefixed/nikic/php-parser/lib/PhpParser/Lexer/TokenEmulator/VoidCastEmulator.php", "info"),
+            ("own.php", "error"), // the package's own use of an 8.5 token is still reported
+            ("b.php", "warning"),
+            ("c.php", "warning"),
+            ("d.php", "info"),
+        ]
+    );
+    // A static __get stays a fatal error: only the visibility rule is lowered.
+    let mut st = vec![pf("FunctionDeclarations.NonStaticMagicMethods.__getStatic", "error", "b.php", 2)];
+    full(fx.path(), &mut st);
+    assert_eq!(st[0].severity, "error");
+}
+
+const MAGIC_QUOTES: &str = "FunctionUse.RemovedFunctions.get_magic_quotes_gpcDeprecatedRemoved";
+
+#[test]
+fn r5_r3_flag_set_inside_a_feature_check_is_a_guard() {
+    // paypal-donations 1.9.11 paypal_utility.php (PayPal IPN sample).
+    let src = "<?php\nfunction ipn($myPost) {\n    $req = 'cmd=_notify-validate';\n    if (function_exists('get_magic_quotes_gpc')) {\n        $get_magic_quotes_exists = true;\n    }\n    foreach ($myPost as $key => $value) {\n        if ($get_magic_quotes_exists == true && get_magic_quotes_gpc() == 1) {\n            $value = urlencode(stripslashes($value));\n        }\n    }\n}\n";
+    // mycred 4.0.4 paypal-standard.php: braceless `if` around the flag.
+    let src2 = "<?php\nfunction ipn2($data) {\n\t$get_magic_quotes_exists = false;\n\tif ( function_exists( 'get_magic_quotes_gpc' ) )\n\t\t$get_magic_quotes_exists = true;\n\tforeach ( $data as $key => $value ) {\n\t\tif ( $get_magic_quotes_exists == true && get_magic_quotes_gpc() == 1 )\n\t\t\t$value = urlencode( stripslashes( $value ) );\n\t}\n}\n";
+    for s in [src, src2] {
+        let fx = Fixture::new("r5flag").file("p.php", s);
+        let mut fs = vec![pf(MAGIC_QUOTES, "error", "p.php", line_of(s, "get_magic_quotes_gpc() == 1"))];
+        full(fx.path(), &mut fs);
+        assert_eq!(fs[0].severity, "info", "{}", fs[0].message);
+        assert_eq!(verdict_of(&fs), "compatible");
+    }
+    // The flag set without the check, or set inside an unrelated check: still an error.
+    for s in [
+        src.replace("    if (function_exists('get_magic_quotes_gpc')) {\n        $get_magic_quotes_exists = true;\n    }\n", "    $get_magic_quotes_exists = true;\n"),
+        src.replace("function_exists('get_magic_quotes_gpc')", "is_admin()"),
+        src.replace("function_exists('get_magic_quotes_gpc')", "!function_exists('get_magic_quotes_gpc')"),
+    ] {
+        let fx = Fixture::new("r5flagn").file("p.php", &s);
+        let mut fs = vec![pf(MAGIC_QUOTES, "error", "p.php", line_of(&s, "get_magic_quotes_gpc() == 1"))];
+        full(fx.path(), &mut fs);
         assert_eq!(fs[0].severity, "error", "{s}");
     }
+}
+
+#[test]
+fn r5_r3_constant_that_holds_a_version_check_is_a_guard() {
+    // image-slider-widget 1.1.130: the constant is set in the main file, used in inc/.
+    let main = "<?php\n// PHP Version\nif ( version_compare( PHP_VERSION, '7.1', '>' ) ) {\n    define( 'EWIC_PHP7', true );\n} else {\n    define( 'EWIC_PHP7', false );\n}\nrequire 'inc/ewic-metaboxes.php';\n";
+    let meta = "<?php\nfunction ewic_add_meta_box() {\n\tif ( EWIC_PHP7 ) {\n    \t$callback = function( $post, $meta_box ) {\n\t\t\treturn ewic_create_meta_box( $post, $meta_box[\"args\"] );\n\t\t};\n\t} else {\n\t\t$callback = create_function( '$post, $meta_box', 'ewic_create_meta_box( $post, $meta_box[\"args\"] );' );\n\t}\n}\n";
+    let line = line_of(meta, "create_function(");
+    let run = |main: &str| {
+        let fx = Fixture::new("r5const").file("easy-slider-widget-lite.php", main).file("inc/ewic-metaboxes.php", meta);
+        let mut fs = vec![pf("FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved", "error", "inc/ewic-metaboxes.php", line)];
+        full(fx.path(), &mut fs);
+        fs.remove(0)
+    };
+    assert_eq!(run(main).severity, "info");
+    // `define('C', version_compare(...))` works the same way.
+    assert_eq!(run("<?php\ndefine('EWIC_PHP7', version_compare(PHP_VERSION, '7.0', '>='));\n").severity, "info");
+    // Defined true without a check, or true on the old-PHP side: still an error.
+    assert_eq!(run("<?php\ndefine( 'EWIC_PHP7', true );\n").severity, "error");
+    assert_eq!(run(&main.replace("'7.1', '>'", "'7.1', '<'")).severity, "error");
+    // Defined twice with different meanings: not trusted.
+    assert_eq!(run(&format!("{main}define( 'EWIC_PHP7', true );\n")).severity, "error");
+}
+
+const CURL_AGE: &str = "FunctionUse.RemovedFunctionParameters.curl_version_ageDeprecatedRemoved";
+
+#[test]
+fn r5_r1_errors_in_code_nothing_calls_become_warnings() {
+    // official-facebook-pixel 5.2.2 AbstractCurl::version(): no caller in the package.
+    let curl = "<?php\nnamespace FacebookAds\\Http\\Adapter\\Curl;\nabstract class AbstractCurl {\n  public static function version($age = CURLVERSION_NOW) {\n    return curl_version($age);\n  }\n  public function init() { return 1; }\n}\n";
+    let line = line_of(curl, "curl_version($age)");
+    let fx = Fixture::new("r5r1").file("Http/AbstractCurl.php", curl).file("main.php", "<?php\n$c->init();\n");
+    let mut fs = vec![pf(CURL_AGE, "error", "Http/AbstractCurl.php", line)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "warning", "{}", fs[0].message);
+    assert!(fs[0].message.contains("version() is never referenced"), "{}", fs[0].message);
+    assert_eq!(verdict_of(&fs), "issues", "never compatible from this heuristic alone");
+
+    // Any reference keeps the error: a static call, a hook string, an array callback, an
+    // interface that declares the method, or a name built from a string prefix.
+    for caller in [
+        "<?php\n$v = AbstractCurl::version(1);\n",
+        "<?php\nadd_action('init', 'version');\n",
+        "<?php\nadd_filter('x', array($this, 'version'));\n",
+        "<?php\ninterface CurlInterface { public static function version($age); }\n",
+        "<?php\ncall_user_func('vers' . $suffix);\n",
+    ] {
+        let fx = Fixture::new("r5r1c").file("Http/AbstractCurl.php", curl).file("main.php", caller);
+        let mut fs = vec![pf(CURL_AGE, "error", "Http/AbstractCurl.php", line)];
+        full_as_is(fx.path(), &mut fs);
+        assert_eq!(fs[0].severity, "error", "{caller}");
+    }
+
+    // wptouch 4.3.63: a plain function nobody calls.
+    let wpt = "<?php\nfunction wptouch_the_addon_features() {\n\techo implode( wptouch_get_addon_features(), ', ' );\n}\nfunction wptouch_get_addon_features() { return array(); }\n";
+    // The plugin's own short prefix in a dynamic name elsewhere does not count as a reference,
+    // but a piece that covers most of the name does.
+    let fx = Fixture::new("r5wpt").file("core/admin-extensions.php", wpt).file("core/x.php", "<?php\ndo_action('wptouch_' . $hook);\n");
+    let mut fs = vec![pf(IMPLODE_RULE, "error", "core/admin-extensions.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "warning");
+    let fx = Fixture::new("r5wpt2").file("core/admin-extensions.php", wpt).file("core/x.php", "<?php\ncall_user_func('wptouch_the_' . $type . '_features');\n");
+    let mut fs = vec![pf(IMPLODE_RULE, "error", "core/admin-extensions.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "error");
+
+    // A method of a class that extends a class from outside the package (WordPress calls
+    // WP_Widget::widget()), magic methods, and top-level code are kept.
+    let widget = "<?php\nclass My_Widget extends WP_Widget {\n  function widget($args, $i) { $f = create_function('', 'return 1;'); }\n  function __construct() { $g = create_function('', 'return 2;'); }\n}\n$h = create_function('', 'return 3;');\n";
+    let fx = Fixture::new("r5wid").file("w.php", widget);
+    let cf = "FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved";
+    let mut fs = vec![pf(cf, "error", "w.php", 3), pf(cf, "error", "w.php", 4), pf(cf, "error", "w.php", 6)];
+    full_as_is(fx.path(), &mut fs);
+    assert!(fs.iter().all(|f| f.severity == "error"), "{:?}", sev(&fs));
+
+    // phpseclib 1 Math_BigInteger::__debugInfo(): only var_dump() calls it.
+    let big = "<?php\nclass Math_BigInteger {\n  function __debugInfo() {\n    return array('value' => '0x' . implode($opts, ''));\n  }\n}\n";
+    let fx = Fixture::new("r5dbg").file("Math/BigInteger.php", big);
+    let mut fs = vec![pf(IMPLODE_RULE, "error", "Math/BigInteger.php", 4)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "warning");
+}
+
+#[test]
+fn r5_r1_unused_php52_variant_file_is_info() {
+    // category-posts-in-custom-menu 3.0.7: only cpcm-functions.php is required.
+    let f52 = "<?php\nfunction cpcm_replace_dates($s) {\n  return preg_replace('/%(\\w+)%/e', 'x', $s);\n}\n";
+    let f7 = "<?php\nfunction cpcm_replace_dates($s) {\n  return preg_replace_callback('/%(\\w+)%/', 'x', $s);\n}\n";
+    let main = "<?php\nrequire_once 'src/cpcm-functions.php';\nadd_filter('x', 'cpcm_replace_dates');\n";
+    let rule = "ParameterValues.RemovedPCREModifiers.Removed";
+    let fx = Fixture::new("r5v").file("cpcm.php", main).file("src/cpcm-functions-php52.php", f52).file("src/cpcm-functions.php", f7);
+    let mut fs = vec![pf(rule, "error", "src/cpcm-functions-php52.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "info", "{}", fs[0].message);
+    // Once another file loads it, the error stays.
+    let fx = Fixture::new("r5v2").file("cpcm.php", &format!("{main}require_once 'src/cpcm-functions-php52.php';\n")).file("src/cpcm-functions-php52.php", f52).file("src/cpcm-functions.php", f7);
+    let mut fs = vec![pf(rule, "error", "src/cpcm-functions-php52.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "error");
 }

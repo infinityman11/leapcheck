@@ -327,11 +327,27 @@ impl Pkg {
     }
 }
 
+/// While true, every "breaks" verdict is shown as possible errors that are still being verified
+/// (page title, badge, lead, meta description, JSON-LD), not as confirmed errors. The verdict
+/// value in the JSON API stays `breaks`. Set to false to show "Errors found" again.
+pub const BREAKS_PROVISIONAL: bool = true;
+
+/// Badge label of a "breaks" verdict.
+pub const fn breaks_label() -> &'static str {
+    if BREAKS_PROVISIONAL { "Possible errors found (being verified)" } else { "Errors found" }
+}
+
+/// "3 errors" / "3 possible errors" for the error count of a "breaks" page.
+fn breaks_count(e: i64) -> String {
+    let word = if BREAKS_PROVISIONAL { "possible error" } else { "error" };
+    if e == 1 { format!("1 {word}") } else { format!("{e} {word}s") }
+}
+
 fn verdict_word(v: &str) -> &'static str {
     match v {
         "compatible" => "Compatible",
         "issues" => "Runs, with warnings",
-        "breaks" => "Errors found",
+        "breaks" => breaks_label(),
         _ => "Not scannable",
     }
 }
@@ -537,13 +553,14 @@ fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: 
         Kind::Theme => format!("the {name} theme"),
         _ => name.clone(),
     };
-    let es = if e == 1 { "1 error".to_string() } else { format!("{e} errors") };
+    let es = if verdict == "breaks" { breaks_count(e) } else if e == 1 { "1 error".to_string() } else { format!("{e} errors") };
     let ws = if w == 1 { "1 warning".to_string() } else { format!("{w} warnings") };
     // The question, then a short answer when it still fits in TITLE_MAX characters.
     let (question, answer) = match verdict {
         "compatible" if main_early => (format!("Is {short_subject} compatible with {rt}?"), " No known problems yet".to_string()),
         "compatible" => (format!("Is {short_subject} compatible with {rt}?"), format!(" Yes, v{}", p.version)),
         "issues" => (format!("Is {short_subject} compatible with {rt}?"), format!(" Runs, {ws}")),
+        "breaks" if BREAKS_PROVISIONAL => (format!("Is {short_subject} compatible with {rt}?"), format!(" {es} (being verified)")),
         "breaks" => (format!("Is {short_subject} compatible with {rt}?"), format!(" {es} found")),
         _ => (format!("{short_subject} {rt} compatibility"), ": not scannable".to_string()),
     };
@@ -553,6 +570,7 @@ fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: 
         "compatible" if main_early => "no known problems yet (early results)",
         "compatible" => "no problems found",
         "issues" => "runs, with deprecation warnings",
+        "breaks" if BREAKS_PROVISIONAL => "possible errors found that could stop it working (being verified)",
         "breaks" => "errors found that can stop it working",
         _ => "could not be fully scanned",
     };
@@ -567,6 +585,7 @@ fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: 
     let answer = match verdict {
         "compatible" => format!("Version {} of {} showed no {rt} compatibility problems in our static scan of {date}.", esc(&p.version), esc(&the_subject)),
         "unknown" => format!("Version {} of {} contains code we could not scan (for example encoded files), so we can't give a verdict.", esc(&p.version), esc(&the_subject)),
+        "breaks" if BREAKS_PROVISIONAL => format!("Version {} of {} has {es} and {ws} on {rt} in our static scan of {date}. We are still verifying these results.", esc(&p.version), esc(&the_subject)),
         _ => format!("Version {} of {} has {es} and {ws} on {rt} in our static scan of {date}.", esc(&p.version), esc(&the_subject)),
     };
     let _ = write!(b, "<p class=\"lead\">{answer}</p><div class=\"card\"><div class=\"chips\">");
@@ -585,6 +604,7 @@ fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: 
     let meaning = match (verdict, py) {
         ("compatible", false) => "We found no code in this version that is known to break or be deprecated on PHP 8.4. Still test your whole site on a staging copy before upgrading.".to_string(),
         ("issues", false) => format!("The {noun} should keep running on PHP 8.4, but it uses features PHP has deprecated. Deprecations don't stop your site today; they can become errors in a later PHP version, and they may fill your error log."),
+        ("breaks", false) if BREAKS_PROVISIONAL => "Our scan found code in this version that newer PHP versions removed or changed. We are still verifying these results: some may sit in code that never runs. Where such code does run, a page or the whole site can stop with an error after upgrading. Check the findings below, especially any inside bundled libraries.".to_string(),
         ("breaks", false) => "This version uses code that newer PHP versions removed or changed. Depending on which feature is used, a page or the whole site can stop with an error after upgrading. Check the findings below, especially any inside bundled libraries.".to_string(),
         (_, false) => format!("Part of this {noun}'s code is encoded or otherwise unreadable to our scanner, so we can't tell. Ask the {noun}'s author whether it supports PHP 8.4."),
         ("compatible", true) => format!("We found no use of standard-library modules or functions that {rt} removed or deprecated in this version. Still run your own tests on {rt} before upgrading."),
@@ -1360,8 +1380,8 @@ fn generate_modes(rules: &Path, out: &Path, base: &str, wp_mode: IndexMode, py_m
     });
     let summary = |kind: Kind| {
         let c = counts(kind);
-        format!("<li>{}: <b>{}</b> compatible, <b>{}</b> run with warnings, <b>{}</b> have errors, <b>{}</b> couldn't be scanned. <a href=\"/{}/\">See all {} results</a></li>",
-            kind.plural_title(), c[0], c[1], c[2], c[3], kind.dir(), kind.noun())
+        format!("<li>{}: <b>{}</b> compatible, <b>{}</b> run with warnings, <b>{}</b> {}, <b>{}</b> couldn't be scanned. <a href=\"/{}/\">See all {} results</a></li>",
+            kind.plural_title(), c[0], c[1], c[2], if BREAKS_PROVISIONAL { "have possible errors (being verified)" } else { "have errors" }, c[3], kind.dir(), kind.noun())
     };
     let (tp, tt) = (counts(Kind::Plugin)[4], counts(Kind::Theme)[4]);
     let home = format!(r#"<h1>Check before you leap.</h1>
@@ -1407,11 +1427,11 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
 <li><b>Hidden libraries</b>: copies of other libraries bundled inside a plugin, found by package manifests, file signatures and <a href="https://github.com/RetireJS/retire.js">RetireJS</a> open data (Apache-2.0) for JavaScript.</li>
 <li><b>Server requirements</b>: PHP extensions the code appears to use.</li>
 <li><b>Python packages</b>, for Python 3.12, 3.13 and 3.14: our own open rules (<code>engine/rules/python-stdlib.json</code>), taken from the official “What's New in Python” pages, for standard-library modules and functions that were removed (errors) or deprecated (warnings). We read the published wheel or source archive from PyPI and never run or install it. Code that only runs on older Python (inside <code>try/except ImportError</code>, a <code>sys.version_info</code> check, <code>hasattr()</code> or <code>if TYPE_CHECKING:</code>) is shown as guarded and not counted. A <code>Requires-Python</code> limit that excludes a version counts as an error; a backport the package depends on (for example <code>legacy-cgi</code>) clears the matching removal. Tests, docs and build scripts such as <code>setup.py</code> are not scanned.</li></ul>
-<h2>Verdicts</h2><ul><li>✅ <b>Compatible</b>: nothing known to break or be deprecated.</li><li>⚠️ <b>Runs, with warnings</b>: deprecated features only.</li><li>❌ <b>Errors found</b>: removed or changed features that can stop code working.</li><li>❓ <b>Not scannable</b>: encoded or unreadable code.</li></ul>
+<h2>Verdicts</h2><ul><li>✅ <b>Compatible</b>: nothing known to break or be deprecated.</li><li>⚠️ <b>Runs, with warnings</b>: deprecated features only.</li><li>❌ <b>{breaks_label}</b>: removed or changed features that can stop code working.{breaks_note}</li><li>❓ <b>Not scannable</b>: encoded or unreadable code.</li></ul>
 <h2>Limits</h2><p>Static analysis can't see code that is generated while running, <code>eval</code>, or encoded files, and it can't find a plugin's own logic bugs. A clean result is not a guarantee: always test upgrades on a staging copy first.</p>
 <h2>Freshness and corrections</h2><p>New plugin versions are re-scanned automatically. Every result records the engine and rule versions that produced it. If a result looks wrong, <a href="https://github.com/infinityman11/leapcheck/issues/new?title=Wrong%20result">report it</a>; plugin authors can request a re-scan the same way.</p>
 <h2>Open source</h2><p>The scanner is open source: <a href="https://github.com/infinityman11/leapcheck">github.com/infinityman11/leapcheck</a>.</p>"#;
-    write(out, "about/how-we-scan/index.html", &page("How LeapCheck scans plugins for PHP compatibility", "Methodology, verdicts and limits of LeapCheck's automated PHP compatibility scans.", &format!("{base}/about/how-we-scan/"), false, "", &about.replace("{about_versions}", &esc(&about_versions))))?;
+    write(out, "about/how-we-scan/index.html", &page("How LeapCheck scans plugins for PHP compatibility", "Methodology, verdicts and limits of LeapCheck's automated PHP compatibility scans.", &format!("{base}/about/how-we-scan/"), false, "", &about.replace("{about_versions}", &esc(&about_versions)).replace("{breaks_label}", breaks_label()).replace("{breaks_note}", if BREAKS_PROVISIONAL { " We are still verifying these results, so treat them as possible errors." } else { "" })))?;
     n += 1;
 
     let get = r#"<h1>Get the free LeapCheck plugin</h1>
@@ -1590,6 +1610,34 @@ mod tests {
     }
 
     #[test]
+    fn breaks_verdict_is_worded_as_possible_errors_being_verified() {
+        assert!(BREAKS_PROVISIONAL);
+        let out = tmp_out("breaks-wording");
+        fixture(&out, Kind::Plugin, "fb", "FB", "5.2.2", "breaks", 400000);
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test/", IndexMode::Compatible).unwrap();
+        let html = read(&out, "plugins/fb/index.html");
+        // Title and JSON-LD name: the provisional answer does not fit in 60 characters, so both are
+        // the question only, with no verdict claim.
+        assert!(html.contains("<title>Is FB compatible with PHP 8.4?</title>"), "{html}");
+        assert!(html.contains("\"name\":\"Is FB compatible with PHP 8.4?\""));
+        // Badge, lead, meta description.
+        assert!(html.contains("❌ Possible errors found (being verified)</span>"));
+        assert!(html.contains("has 1 possible error and 0 warnings on PHP 8.4") && html.contains("We are still verifying these results."));
+        assert!(html.contains("<meta name=\"description\" content=\"FB 5.2.2 on PHP 8.4: possible errors found that could stop it working (being verified). 1 possible error,"));
+        // The H1 is the question only, with no verdict claim.
+        assert!(html.contains("<h1>Is FB compatible with PHP 8.4?</h1>"));
+        for claim in ["Errors found", "error found", "errors found that can stop it working", "This version uses code that newer PHP"] {
+            assert!(!html.contains(claim), "unverified claim {claim:?} on a breaks page");
+        }
+        // Home summary and the verdict legend.
+        assert!(read(&out, "index.html").contains("have possible errors (being verified)"));
+        assert!(read(&out, "about/how-we-scan/index.html").contains("<b>Possible errors found (being verified)</b>"));
+        // The JSON API keeps the verdict value: it is the contract.
+        let json = read(&out, "v1/wordpress-plugin/fb/5.2.2.json");
+        assert!(json.contains("\"verdict\":\"breaks\"") || json.contains("\"verdict\": \"breaks\""));
+    }
+
+    #[test]
     fn plugin_and_theme_with_same_slug_get_separate_pages() {
         let out = tmp_out("same-slug");
         fixture(&out, Kind::Plugin, "shared", "Shared Plugin", "2.0", "compatible", 5000);
@@ -1601,7 +1649,8 @@ mod tests {
         assert!(plugin.contains("Is Shared Plugin compatible with PHP 8.4?"));
         assert!(!plugin.contains("wordpress-theme") && !plugin.contains("wordpress.org/themes/") && !plugin.contains("Shared Theme"));
 
-        assert!(theme.contains("<title>Is Shared Theme theme compatible with PHP 8.4? 1 error found</title>"));
+        // With the provisional "breaks" wording the short answer no longer fits: the title is the question.
+        assert!(theme.contains("<title>Is Shared Theme theme compatible with PHP 8.4?</title>"));
         assert!(plugin.contains("<title>Is Shared Plugin compatible with PHP 8.4? Yes, v2.0</title>"));
         // Package pages link to the library's entry on the library index.
         assert!(plugin.contains("<a href=\"/libraries/#lib-jquery\">jQuery</a>"));
@@ -1875,7 +1924,7 @@ mod tests {
         assert!(!good.contains("noindex"), "compatible and ranked: indexable");
         assert!(!good.contains("Get the free plugin") && !good.contains("wordpress.org/support"));
         let old = read(&out, "python/oldpkg/index.html");
-        assert!(old.contains("noindex") && old.contains("1 error found"));
+        assert!(old.contains("noindex") && old.contains("1 possible error"));
         assert!(old.contains("<code>pkg/web.py:3</code>"));
         // Directory, sitemap, home, nav, footer.
         let dir = read(&out, "python/index.html");

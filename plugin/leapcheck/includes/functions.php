@@ -30,6 +30,22 @@ const LEAPCHECK_MAX_FETCHES = 25;
 const LEAPCHECK_TRIM_CHARS = " \t\n\r\0\x0B\f";
 
 /**
+ * While true, a "breaks" result is shown as possible errors that are still being verified,
+ * not as confirmed errors. The verdict value in the data stays `breaks`; only the wording changes.
+ * Set to false to show "Errors found" again.
+ */
+const LEAPCHECK_BREAKS_PROVISIONAL = true;
+
+/**
+ * Label for a "breaks" verdict.
+ *
+ * @return string
+ */
+function leapcheck_breaks_label() {
+	return LEAPCHECK_BREAKS_PROVISIONAL ? __( 'Possible errors found (being verified)', 'leapcheck' ) : __( 'Errors found', 'leapcheck' );
+}
+
+/**
  * PHP versions we report on (phase 1 targets).
  *
  * @return string[]
