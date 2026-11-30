@@ -226,6 +226,35 @@ new_page_load();
 $r = leapcheck_get_result( $old );
 check( 'fallback cached: no new request, still labelled', 0 === count( $GLOBALS['lc_requests'] ) && '3.0.1' === $r['fallback'] );
 
+// Pruned versions: index.json lists only versions that have a file in `versions`; older versions are
+// summarised under `older` and must never be requested.
+reset_site();
+$pruned_index = json_encode(
+	array(
+		'schema'   => 1,
+		'versions' => array( '3.2', '3.3', '4.0' ),
+		'latest'   => '4.0',
+		'older'    => array(
+			array( 'version' => '2.9', 'targets' => array( 'php:8.4' => array( 'verdict' => 'breaks' ) ) ),
+			array( 'version' => '3.0.1', 'targets' => array( 'php:8.4' => array( 'verdict' => 'breaks' ) ) ),
+		),
+	)
+);
+$idx = leapcheck_parse_index( json_decode( $pruned_index, true ) );
+check( 'pruned index: only versions with a file are candidates', array( '3.2', '3.3', '4.0' ) === $idx['versions'] );
+$GLOBALS['lc_http'][ $base . 'slider/index.json' ] = array( 200, $pruned_index );
+$GLOBALS['lc_http'][ $base . 'slider/3.2.json' ]   = array( 200, result_json( 'slider', '3.2', 'compatible' ) );
+$r    = leapcheck_get_result( $old );
+$urls = array_column( $GLOBALS['lc_requests'], 0 );
+check( 'pruned index: falls back to the closest kept version', 'ok' === $r['status'] && '3.2' === $r['fallback'] );
+check( 'pruned index: pruned file never requested', ! in_array( $base . 'slider/3.0.1.json', $urls, true ) && 3 === count( $urls ) );
+reset_site();
+$GLOBALS['lc_http'][ $base . 'slider/index.json' ] = array( 200, $pruned_index );
+$r    = leapcheck_get_result( leapcheck_make_item( 'plugin', 'slider', 'Slider', '2.8', true ) );
+$urls = array_column( $GLOBALS['lc_requests'], 0 );
+check( 'pruned index: no kept version in the same major gives missing', 'missing' === $r['status'] && 2 === count( $urls ) );
+check( 'pruned index: pruned 2.9 never requested', ! in_array( $base . 'slider/2.9.json', $urls, true ) );
+
 reset_site();
 $custom = leapcheck_make_item( 'plugin', 'my-custom', 'My custom', '0.3', true );
 $r      = leapcheck_get_result( $custom );

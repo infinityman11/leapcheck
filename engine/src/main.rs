@@ -1,5 +1,6 @@
 //! LeapCheck engine CLI. See docs/07-interfaces.md for the contract.
 
+mod compact;
 mod db;
 mod detect;
 mod model;
@@ -528,6 +529,11 @@ fn export(conn: &Connection, out: &Path) -> Result<usize> {
         n += 1;
     }
     for ((eco, name), mut versions) in index {
+        // PyPI: no index.json here; `leapcheck site` folds the per-version documents into one
+        // index.json per package (merged with the published one), see compact.rs.
+        if eco == "pypi" {
+            continue;
+        }
         versions.sort_by(|a, b| detect::ver_cmp(a, b));
         let latest = versions.last().cloned();
         let dir = out.join("v1").join(&eco).join(&name);

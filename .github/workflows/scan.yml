@@ -76,11 +76,12 @@ env:
   # Python shards (2,000 packages need ~1 runner-hour; measured ~1 s per package plus the pause).
   PY_SHARDS: "2"
   # Paths whose change since the recorded engine commit forces a full rescan (git pathspecs), per ecosystem.
-  # engine/src/site.rs only renders HTML, which publish regenerates every night, so it triggers neither.
+  # engine/src/site.rs and compact.rs only render HTML and compact the published JSON, which publish redoes every
+  # night, so they trigger neither.
   # PHP: ignore Python-only engine files, so a Python rule change does not rescan 5,500 plugins.
-  ENGINE_PATHS: "engine/ tools/php/composer.lock :(exclude)engine/tests :(exclude,glob)engine/**/*.md :(exclude)engine/src/site.rs :(exclude)engine/src/python.rs :(exclude)engine/src/pypi.rs :(exclude,glob)engine/rules/python-*.json"
+  ENGINE_PATHS: "engine/ tools/php/composer.lock :(exclude)engine/tests :(exclude,glob)engine/**/*.md :(exclude)engine/src/site.rs :(exclude)engine/src/compact.rs :(exclude)engine/src/python.rs :(exclude)engine/src/pypi.rs :(exclude,glob)engine/rules/python-*.json"
   # Python: ignore PHP-only rule data and the PHP analyzer (detect.rs stays: Python uses its attribute() and ver_cmp()).
-  PY_ENGINE_PATHS: "engine/ :(exclude)engine/tests :(exclude,glob)engine/**/*.md :(exclude)engine/src/site.rs :(exclude,glob)engine/rules/php-*.json :(exclude)engine/rules/retire-jsrepository.json :(exclude)engine/rules/suppressions.json :(exclude)engine/rules/not-reached.json :(exclude)engine/rules/confirmed-breaks.json :(exclude)engine/rules/wp-polyfills.json :(exclude)engine/src/php.rs"
+  PY_ENGINE_PATHS: "engine/ :(exclude)engine/tests :(exclude,glob)engine/**/*.md :(exclude)engine/src/site.rs :(exclude)engine/src/compact.rs :(exclude,glob)engine/rules/php-*.json :(exclude)engine/rules/retire-jsrepository.json :(exclude)engine/rules/suppressions.json :(exclude)engine/rules/not-reached.json :(exclude)engine/rules/confirmed-breaks.json :(exclude)engine/rules/wp-polyfills.json :(exclude)engine/src/php.rs"
 
 jobs:
   plan:
@@ -110,7 +111,7 @@ jobs:
           P="$RUNNER_TEMP/plan"; echo "P=$P" >> "$GITHUB_ENV" # uploaded as the scan-plan artifact
           mkdir -p "$P"
           echo '{}' > "$P/prev-meta.json"
-          : > "$P/prev-files.txt"
+          : > "$P/prev-files.txt"; : > "$P/prev-scanned.txt"
           set +e; git ls-remote --exit-code --heads origin site > /dev/null; rc=$?; set -e
           if [ "$rc" -eq 2 ]; then
             echo "No site branch yet"; echo "exists=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -122,8 +123,24 @@ jobs:
           git show FETCH_HEAD:v1/_meta.json > "$P/prev-meta.json" 2>/dev/null || echo '{}' > "$P/prev-meta.json"
           jq -e 'type == "object"' "$P/prev-meta.json" > /dev/null || echo '{}' > "$P/prev-meta.json"
           git show FETCH_HEAD:v1/php-versions.json > "$P/prev-php-versions.json" 2>/dev/null || rm -f "$P/prev-php-versions.json"
+          # Versions already scanned, from each package's index.json: `versions` (kept files), `older`
+          # (WordPress versions whose file was pruned, see engine/src/compact.rs) and `results` (PyPI, one
+          # file per package). Written as the {dir}{version}.json paths the plan looks up, because those
+          # files may no longer exist. Our own generated JSON; malformed entries are ignored.
+          idx="$RUNNER_TEMP/prev-index"; rm -rf "$idx"; mkdir -p "$idx"
+          git archive --format=tar FETCH_HEAD v1 | tar -x -C "$idx" --wildcards 'v1/*/*/index.json' 2>/dev/null || true
+          if [ -d "$idx/v1" ]; then
+            # shellcheck disable=SC2016 # jq program: $d is a jq variable
+            (cd "$idx" && find v1 -mindepth 3 -maxdepth 3 -type f -name index.json -print0 \
+              | xargs -0 -r jq -r '(input_filename | rtrimstr("index.json")) as $d
+                  | try ([(.versions | arrays | .[]), (.older | arrays | .[] | .version?),
+                          (.results | objects | keys[])] | .[] | strings
+                         | select(test("^[A-Za-z0-9._+!-]{1,64}$")) | $d + . + ".json") catch empty') \
+              | sort -u > "$P/prev-scanned.txt"
+          fi
+          rm -rf "$idx"
           echo "exists=true" >> "$GITHUB_OUTPUT"
-          echo "Previous site $(git rev-parse --short FETCH_HEAD): $(wc -l < "$P/prev-files.txt") files under v1/"
+          echo "Previous site $(git rev-parse --short FETCH_HEAD): $(wc -l < "$P/prev-files.txt") files under v1/, $(wc -l < "$P/prev-scanned.txt") scanned versions in index.json files"
 
       - name: PHP release data and scan targets
         id: targets
@@ -304,13 +321,13 @@ jobs:
           #    latest version could not be resolved is scanned only if nothing of it is published yet, so a
           #    WordPress.org API outage does not turn into a full rescan; it is retried next run.
           jq -n -c --arg mode "$MODE" --arg py_mode "$PY_MODE" \
-             --rawfile files "$P/prev-files.txt" \
+             --rawfile files "$P/prev-files.txt" --rawfile scanned "$P/prev-scanned.txt" \
              --rawfile fp "$P/found-plugin.tsv" --rawfile ft "$P/found-theme.tsv" --rawfile fy "$P/found-pypi.tsv" \
              --slurpfile entries "$P/valid.jsonl" '
             def tsv($kind; $col): split("\n") | map(select(length > 0) | split("\t") | {key: ($kind + "/" + .[0]), value: (.[$col] // "")});
             (($fp | tsv("plugin"; 1)) + ($ft | tsv("theme"; 1)) + ($fy | tsv("pypi"; 1)) | from_entries) as $found
             | (($fp | tsv("plugin"; 2)) + ($ft | tsv("theme"; 2)) | from_entries) as $dls
-            | ($files | split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries) as $have
+            | ($files + "\n" + $scanned | split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries) as $have
             | [ $entries[]
                 | . as $e
                 | ($found[$e.kind + "/" + $e.slug]) as $v
@@ -621,6 +638,18 @@ jobs:
           if [ "$MODE" = incremental ] || [ "$complete" = true ]; then targets=$(jq -cn --arg t "$TARGETS" '$t | split(",")'); else targets=$prev_targets; fi
           prev_py_targets=$(jq -c 'if (.python_targets | type) == "array" then .python_targets else null end' "$RUNNER_TEMP/plan/prev-meta.json")
           if [ "$PY_MODE" = incremental ] || [ "$py_complete" = true ]; then py_targets=$(jq -cn --arg t "$PY_TARGETS" '$t | split(",")'); else py_targets=$prev_py_targets; fi
+          # Scanned versions on the site, counted before `leapcheck site` compacts the tree: WordPress =
+          # per-version files + versions whose file was pruned (v1/_older-versions.json); PyPI = versions in
+          # the folded index.json files + new per-version files from the shards.
+          wp_files=$(find public/v1/wordpress-plugin public/v1/wordpress-theme -mindepth 2 -maxdepth 2 -type f -name '*.json' ! -name index.json 2>/dev/null | wc -l)
+          wp_older=$(jq '[(.["wordpress-plugin"], .["wordpress-theme"]) | objects | .[] | objects | length] | add // 0' public/v1/_older-versions.json 2>/dev/null || echo 0)
+          wp_versions=$((wp_files + wp_older))
+          # shellcheck disable=SC2016 # jq program: $n is a jq variable
+          py_versions=$( { find public/v1/pypi -mindepth 2 -maxdepth 2 -type f -name '*.json' ! -name index.json -printf '%h/%f\n' 2>/dev/null \
+                             | sed 's#^public/v1/pypi/##; s#\.json$##'
+                           find public/v1/pypi -mindepth 2 -maxdepth 2 -type f -name index.json -print0 2>/dev/null \
+                             | xargs -0 -r jq -r '.name as $n | try (.results | objects | keys[] | "\($n)/\(.)") catch empty'
+                         } | sort -u | wc -l)
           mkdir -p public/v1
           jq -n --arg engine_sha "$engine_sha" --arg py_engine_sha "$py_engine_sha" --arg build_sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
                 --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson complete "$complete" --argjson py_complete "$py_complete" \
@@ -629,8 +658,7 @@ jobs:
                 --argjson plugins "$(find public/v1/wordpress-plugin -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
                 --argjson themes "$(find public/v1/wordpress-theme -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
                 --argjson python "$(find public/v1/pypi -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" \
-                --argjson versions "$(find public/v1 -mindepth 3 -type f -name '*.json' ! -name index.json ! -path 'public/v1/pypi/*' | wc -l)" \
-                --argjson py_versions "$(find public/v1/pypi -mindepth 2 -type f -name '*.json' ! -name index.json 2>/dev/null | wc -l)" '
+                --argjson versions "$wp_versions" --argjson py_versions "$py_versions" '
             def nz: if . == "" then null else . end;
             {schema: 1, engine_sha: ($engine_sha | nz), build_sha: $build_sha,
              generated_at: $date, run_id: $run_id, mode: $plan[0].mode, mode_reason: $plan[0].reason,
@@ -697,7 +725,11 @@ jobs:
           rate Python python_scanned_ok python_scan_failed
 
       - name: Generate website (HTML pages, sitemap) from the merged results
-        # Runs after the JSON validation above, so only our own engine writes HTML.
+        # Runs after the JSON validation above, so only our own engine writes HTML. `leapcheck site` first
+        # compacts v1/ (keeps the newest WordPress version files, folds PyPI into index.json), then records
+        # file_count in v1/_meta.json, with growth measured against the previous build's _meta.json.
+        env:
+          LEAPCHECK_PREV_META: ${{ runner.temp }}/plan/prev-meta.json
         run: engine/target/release/leapcheck --db "$RUNNER_TEMP/site.sqlite" site --out public --base-url "$SITE_URL"
 
       - name: Add the plugin download (built from this commit's plugin/ folder)

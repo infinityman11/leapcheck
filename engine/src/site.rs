@@ -296,7 +296,7 @@ const DIR_PAGE_SIZE: usize = 500;
 const LIB_PAGE_LINKS: usize = 1500;
 
 /// A slug that is safe to use as a single path segment.
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     // Same rule for PyPI names, which are PEP 503 normalised (lower case, `-`) on export.
     !s.is_empty() && s.len() <= 200 && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
@@ -429,12 +429,17 @@ fn load_kind(out: &Path, kind: Kind, pkgs: &mut Vec<Pkg>) -> Result<()> {
         versions.sort_by(|a, b| crate::detect::ver_cmp(a, b));
         let mut docs = vec![];
         for v in &versions {
-            if let Ok(t) = std::fs::read_to_string(pdir.join(format!("{v}.json"))) {
+            // PyPI: every version's document is in index.json (`results`); WordPress: one file per kept version.
+            if let Some(d) = idx["results"].get(v.as_str()).filter(|d| d.is_object()) {
+                docs.push(d.clone());
+            } else if let Ok(t) = std::fs::read_to_string(pdir.join(format!("{v}.json"))) {
                 docs.push(serde_json::from_str::<serde_json::Value>(&t)?);
             }
         }
         let Some(doc) = docs.last().cloned() else { continue };
-        let history = docs.iter().map(|d| (d["version"].as_str().unwrap_or("").to_string(), d["targets"][kind.main_target()]["verdict"].as_str().unwrap_or("unknown").to_string())).collect();
+        // Versions whose files were pruned (index.json `older`) keep their place in the history.
+        let older = idx["older"].as_array().cloned().unwrap_or_default();
+        let history = older.iter().chain(docs.iter()).map(|d| (d["version"].as_str().unwrap_or("").to_string(), d["targets"][kind.main_target()]["verdict"].as_str().unwrap_or("unknown").to_string())).collect();
         let mut targets = BTreeMap::new();
         if let Some(ts) = doc["targets"].as_object() {
             for (t, v) in ts {
@@ -597,7 +602,7 @@ fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: 
         let _ = write!(b, "<div class=\"chipbox\"><b>{label}</b>{}</div>", chip_for(p.targets.get(&t).map(|x| x.verdict.as_str()), early));
     }
     let _ = write!(b, "</div><p class=\"small\">Version scanned: {} · Scanned: {date} · <a href=\"/v1/{}/{}/{}.json\">Raw data (JSON)</a> · This is an automated static scan, not a guarantee. <a href=\"/about/how-we-scan/\">How we scan</a></p>{}</div>",
-        esc(&p.version), kind.eco(), esc(&p.slug), esc(&p.version),
+        esc(&p.version), kind.eco(), esc(&p.slug), if kind == Kind::Python { "index".to_string() } else { esc(&p.version) },
         if early_shown { format!("<p class=\"small\"><b>Early results</b> for PHP versions newer than {}: the open-source rules for these versions may still be incomplete, so “no known problems yet” is not a clean bill of health.</p>", esc(&site.full_through)) } else { String::new() });
 
     // What this means
@@ -1274,6 +1279,9 @@ fn generate_modes(rules: &Path, out: &Path, base: &str, wp_mode: IndexMode, py_m
     let mode = wp_mode;
     let base = base.trim_end_matches('/');
     let fixes: Vec<Fix> = std::fs::read_to_string(rules.join("fix-dictionary.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    // Prune old WordPress version files and fold PyPI versions, on the merged tree, before reading it.
+    let st = crate::compact::compact(out)?;
+    eprintln!("{}", serde_json::json!({"level": "info", "step": "site", "msg": "compacted result files", "attrs": {"pruned": st.pruned, "folded": st.folded, "keep_versions": crate::compact::KEEP_VERSIONS}}));
     let mut pkgs = load(out)?;
     pkgs.sort_by(|a, b| b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)).then(a.slug.cmp(&b.slug)).then(a.kind.cmp(&b.kind)));
     let mut n = 0;
@@ -1498,6 +1506,9 @@ fetch("/v1/wordpress-plugin/"+s+"/index.json").then(function(x){{if(!x.ok)throw 
 }
 "#)?;
     n += 4;
+    // Last: count everything written (the nightly publish adds the plugin download afterwards).
+    let fc = crate::compact::record_file_count(out)?;
+    eprintln!("{}", serde_json::json!({"level": "info", "step": "site", "msg": "file count", "attrs": fc}));
     Ok(n)
 }
 
@@ -1918,7 +1929,7 @@ mod tests {
         assert!(good.contains("<title>Is goodpkg compatible with Python 3.13? Yes, v1.0</title>"), "{good}");
         assert!(good.contains("<h1>Is goodpkg compatible with Python 3.13?</h1>"));
         assert!(good.contains("<b>Python 3.12</b>") && good.contains("<b>Python 3.14</b>") && !good.contains("PHP 8.4"));
-        assert!(good.contains("href=\"/v1/pypi/goodpkg/1.0.json\"") && good.contains("\"url\":\"https://pypi.org/project/goodpkg/\""));
+        assert!(good.contains("href=\"/v1/pypi/goodpkg/index.json\"") && good.contains("\"url\":\"https://pypi.org/project/goodpkg/\""));
         assert!(good.contains("Requires-Python: <code>&gt;=3.9</code>"));
         assert!(good.contains("\"item\":\"https://x.test/python/\",\"name\":\"Python packages\""));
         assert!(!good.contains("noindex"), "compatible and ranked: indexable");
@@ -1991,6 +2002,45 @@ mod tests {
         let a = read(&out, "plugins/a/index.html");
         assert!(a.contains("<h3>Also bundles jQuery</h3>") && a.contains("<a href=\"/plugins/b/\">B</a>"));
         assert!(!a.contains("<a href=\"/plugins/c/\">") && !a.contains("<a href=\"/plugins/a/\">"), "only indexable others");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn old_versions_are_pruned_but_stay_in_the_history_and_file_count_is_recorded() {
+        let out = tmp_out("prune");
+        let vs = ["1.0", "1.1", "1.2", "1.3", "2.0"];
+        for v in vs {
+            fixture(&out, Kind::Plugin, "many", "Many", v, if v == "1.0" { "breaks" } else { "compatible" }, 50_000);
+        }
+        let d = out.join("v1/wordpress-plugin/many");
+        std::fs::write(d.join("index.json"), serde_json::json!({"schema": 1, "name": "many", "versions": vs, "latest": "2.0"}).to_string()).unwrap();
+        py_fixture(&out, "pyp", "compatible", 1);
+        std::fs::create_dir_all(out.join("v1")).unwrap();
+        std::fs::write(out.join("v1/_meta.json"), r#"{"schema":1,"run_id":"7"}"#).unwrap();
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::Compatible).unwrap();
+        let keep = crate::compact::KEEP_VERSIONS;
+        let left: Vec<&str> = vs.iter().copied().filter(|v| d.join(format!("{v}.json")).is_file()).collect();
+        assert_eq!(left, vs[vs.len() - keep..], "newest versions keep their file");
+        let idx: serde_json::Value = serde_json::from_str(&read(&out, "v1/wordpress-plugin/many/index.json")).unwrap();
+        assert_eq!(idx["versions"].as_array().unwrap().len(), keep);
+        assert_eq!(idx["older"][0]["targets"]["php:8.4"]["verdict"], "breaks");
+        // The page still shows every scanned version, pruned ones included.
+        let page = read(&out, "plugins/many/index.html");
+        for v in vs {
+            assert!(page.contains(&format!("<li>Version {v} ")), "history lists {v}");
+        }
+        assert!(page.contains("href=\"/v1/wordpress-plugin/many/2.0.json\""));
+        // PyPI: one file per package.
+        assert!(!out.join("v1/pypi/pyp/1.0.json").exists());
+        let py: serde_json::Value = serde_json::from_str(&read(&out, "v1/pypi/pyp/index.json")).unwrap();
+        assert_eq!(py["latest"], "1.0");
+        assert_eq!(py["results"]["1.0"]["targets"]["python:3.13"]["verdict"], "compatible");
+        // file_count in _meta.json matches the files on disk; other meta fields are kept.
+        let meta: serde_json::Value = serde_json::from_str(&read(&out, "v1/_meta.json")).unwrap();
+        assert_eq!(meta["run_id"], "7");
+        let on_disk = walkdir::WalkDir::new(&out).into_iter().flatten().filter(|e| e.file_type().is_file()).count() as u64;
+        assert_eq!(meta["file_count"]["total"].as_u64(), Some(on_disk));
+        assert_eq!(meta["file_count"]["keep_versions"].as_u64(), Some(keep as u64));
         let _ = std::fs::remove_dir_all(&out);
     }
 
