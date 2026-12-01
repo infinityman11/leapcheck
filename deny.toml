@@ -1,6 +1,6 @@
 # cargo-deny policy for the engine (https://embarkstudios.github.io/cargo-deny/).
 # Run from the repository root:
-#   cargo deny --manifest-path engine/Cargo.toml check --config deny.toml
+#   cargo deny --config deny.toml --manifest-path engine/Cargo.toml check licenses bans sources
 # Goal: every crate compiled into the engine can be redistributed inside an MIT-licensed binary.
 # Only permissive licences are allowed; anything not listed below (GPL, LGPL, AGPL, MPL, SSPL,
 # BUSL, unlicensed crates, ...) fails the check. For "A OR B" expressions one allowed choice is enough.

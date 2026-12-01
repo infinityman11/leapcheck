@@ -92,7 +92,7 @@ jobs:
           install -m 0755 "$d/${name}/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
           cargo-deny --version
       - name: Check licences of every engine dependency
-        run: cargo-deny --manifest-path engine/Cargo.toml check --config deny.toml licenses
+        run: cargo-deny --config deny.toml --manifest-path engine/Cargo.toml check licenses bans sources
 
   workflows:
     name: Workflows (actionlint)
