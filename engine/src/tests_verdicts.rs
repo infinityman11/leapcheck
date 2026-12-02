@@ -1667,7 +1667,7 @@ fn n25_n27_hand_checked_never_reached_errors_are_info_for_that_version_only() {
 #[test]
 fn shipped_not_reached_entries_load_and_match_exact_versions() {
     let rules = rules();
-    assert!(rules.summary().contains("not_reached=10"), "{}", rules.summary());
+    assert!(rules.summary().contains("not_reached=42"), "{}", rules.summary());
     let cases = [
         ("wp-db-backup", "2.5.3", "wp-db-backup.php", "FunctionUse.RemovedFunctions.eachDeprecatedRemoved"),
         ("contact-form-plugin", "4.4.1", "contact_form.php", "FunctionUse.RemovedFunctions.eachDeprecatedRemoved"),
@@ -2313,4 +2313,246 @@ fn r5_r1_unused_php52_variant_file_is_info() {
     let mut fs = vec![pf(rule, "error", "src/cpcm-functions-php52.php", 3)];
     full_as_is(fx.path(), &mut fs);
     assert_eq!(fs[0].severity, "error");
+}
+
+// ---------- accuracy review 2026-12-02: guard shapes, polyfills, closures, literal ternaries ----------
+
+#[test]
+fn r6_every_shipped_not_reached_entry_is_valid_and_version_specific() {
+    let raw = std::fs::read_to_string(rules_dir().join("not-reached.json")).unwrap();
+    let list: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("not-reached.json is valid JSON");
+    let rules = rules();
+    assert!(rules.summary().contains(&format!("not_reached={}", list.len())), "{}", rules.summary());
+    let date = regex::Regex::new(r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]$").unwrap();
+    let ver = regex::Regex::new(r"^[A-Za-z0-9._-]{1,50}$").unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for e in &list {
+        let obj = e.as_object().expect("entry is an object");
+        let keys: std::collections::BTreeSet<&str> = obj.keys().map(|k| k.as_str()).collect();
+        assert_eq!(keys, ["file", "reason", "reviewed_by_date", "rule_id", "slug", "version"].into_iter().collect(), "{e}");
+        let get = |k: &str| obj[k].as_str().unwrap_or_else(|| panic!("{k} must be a string: {e}")).to_string();
+        let (slug, version, file, rule_id) = (get("slug"), get("version"), get("file"), get("rule_id"));
+        assert!(crate::site::valid_slug(&slug), "{e}");
+        assert!(ver.is_match(&version) && !version.contains('*'), "an exact version, never a pattern: {e}");
+        assert!(date.is_match(&get("reviewed_by_date")) && get("reason").len() > 10, "{e}");
+        assert!(rule_id.starts_with(P) && !rule_id.contains('*') && !file.starts_with('/') && !file.contains(".."), "{e}");
+        assert!(seen.insert((slug.clone(), version.clone(), file.clone(), rule_id.clone())), "duplicate entry: {e}");
+        let mut fs = vec![finding(&rule_id, "error", &file, 1)];
+        rules.apply_not_reached(&slug, &version, &mut fs);
+        assert_eq!(fs[0].severity, "info", "{e}");
+        // Any other version of the package is checked again.
+        for other in [format!("{version}.1"), "999.0".to_string()] {
+            let mut fs = vec![finding(&rule_id, "error", &file, 1)];
+            rules.apply_not_reached(&slug, &other, &mut fs);
+            assert_eq!(fs[0].severity, "error", "{slug}@{other} must not be hidden");
+        }
+    }
+    // The entries from the 2026-12-02 review are present.
+    for slug in ["s2member", "vimeography", "acymailing", "erp", "wpjam-basic", "watu", "urvanov-syntax-highlighter", "persian-woocommerce-shipping"] {
+        assert!(seen.iter().any(|(s, ..)| s == slug), "{slug}");
+    }
+}
+
+const MB_STRRPOS_RULE: &str = "ParameterValues.RemovedMbStrrposEncodingThirdParam.Removed";
+const MB_STRRPOS_MSG: &str = "Passing the encoding to mb_strrpos() as third parameter is soft deprecated since PHP 5.2, hard deprecated since PHP 7.4 and removed since PHP 8.0. Use an explicit 0 as the offset in the third parameter.";
+
+#[test]
+fn r6_r5_function_exists_or_call_on_one_line_is_guarded() {
+    // watu 3.4.9 controllers/questions.php:267
+    let src = "<?php\nfunction watu_q($data) {\n\tif(!function_exists('get_magic_quotes_gpc') or !get_magic_quotes_gpc()) $data[0] = addslashes($data[0]);\n\treturn $data;\n}\n";
+    let rule = "FunctionUse.RemovedFunctions.get_magic_quotes_gpcDeprecatedRemoved";
+    let fx = Fixture::new("r6w").file("q.php", src);
+    let mut fs = vec![pf(rule, "error", "q.php", 3)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "compatible", "{}", fs[0].message);
+    // The call before the check runs first: still an error.
+    let bad = "<?php\nfunction watu_q($data) {\n\tif(!get_magic_quotes_gpc() or !function_exists('get_magic_quotes_gpc')) $data[0] = 1;\n\treturn $data;\n}\n";
+    let fx = Fixture::new("r6w2").file("q.php", bad);
+    let mut fs = vec![pf(rule, "error", "q.php", 3)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+}
+
+#[test]
+fn r6_r5_ini_get_of_a_removed_directive_short_circuits() {
+    // defuse/php-encryption Core::ourStrlen() (ilab-media-tools 4.7.5)
+    let line = "            $exists = \\extension_loaded('mbstring') && \\ini_get('mbstring.func_overload') !== false && (int)\\ini_get('mbstring.func_overload') & MB_OVERLOAD_STRING;";
+    let rule = "Constants.RemovedConstants.mb_overload_stringRemoved";
+    let run = |l: &str| {
+        let src = format!("<?php\nclass Core {{\n    public static function ourStrlen($str) {{\n        static $exists = null;\n        if ($exists === null) {{\n{l}\n        }}\n        return $exists;\n    }}\n}}\n");
+        let fx = Fixture::new("r6ini").file("Core.php", &src);
+        let mut fs = vec![pf(rule, "error", "Core.php", 6)];
+        full(fx.path(), &mut fs);
+        verdict_of(&fs)
+    };
+    assert_eq!(run(line), "compatible");
+    assert_eq!(run("            $exists = ini_get('safe_mode') && MB_OVERLOAD_STRING;"), "compatible");
+    // `||`, a directive PHP 8 still has, or a negated read: the constant is evaluated.
+    assert_eq!(run("            $exists = \\ini_get('mbstring.func_overload') !== false || MB_OVERLOAD_STRING;"), "breaks");
+    assert_eq!(run("            $exists = \\ini_get('memory_limit') !== false && MB_OVERLOAD_STRING;"), "breaks");
+    assert_eq!(run("            $exists = !ini_get('safe_mode') && MB_OVERLOAD_STRING;"), "breaks");
+}
+
+/// wp-erp 2.0.1 includes/Imap.php, shortened.
+const ERP_IMAP: &str = "<?php\nnamespace WeDevs\\ERP;\nuse Exception;\nclass Imap {\n    protected $connection;\n    public function __construct( $host, $user, $pass ) {\n        set_time_limit( 3000 );\n        if ( ! $this->is_extension_loaded() ) {\n            throw new Exception( 'Your server isn\\'t connected with imap.' );\n        }\n        $this->connection = imap_open( $host, $user, $pass );\n    }\n    public function is_extension_loaded() {\n        if ( ! extension_loaded( 'imap' ) || ! function_exists( 'imap_open' ) ) {\n            return false;\n        }\n        return true;\n    }\n    public function get_body( $id ) {\n        return imap_fetchbody( $this->connection, $id, 1, FT_PEEK );\n    }\n    public static function decode( $s ) {\n        return imap_base64( $s );\n    }\n}\n";
+
+#[test]
+fn r6_r5_constructor_that_throws_without_the_extension_guards_the_class() {
+    let fx = Fixture::new("r6erp").file("includes/Imap.php", ERP_IMAP);
+    let fresh = || {
+        vec![
+            pf("FunctionUse.RemovedFunctions.imap_openRemoved", "error", "includes/Imap.php", 11),
+            pf("FunctionUse.RemovedFunctions.imap_fetchbodyRemoved", "error", "includes/Imap.php", 20),
+            pf("Constants.RemovedConstants.ft_peekRemoved", "error", "includes/Imap.php", 20),
+        ]
+    };
+    let mut fs = fresh();
+    full(fx.path(), &mut fs);
+    assert!(fs.iter().all(|f| f.severity == "info"), "{:?}", sev(&fs));
+    assert!(fs[0].message.starts_with("Guarded (the class constructor throws unless 'imap' is available"), "{}", fs[0].message);
+    assert_eq!(verdict_of(&fs), "compatible");
+    // A static method runs without an object.
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.imap_base64Removed", "error", "includes/Imap.php", 23)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+    // A subclass may skip the constructor.
+    let fx = Fixture::new("r6erp2").file("includes/Imap.php", ERP_IMAP).file("includes/Pop.php", "<?php\nclass Pop extends \\WeDevs\\ERP\\Imap {\n    public function __construct() {}\n}\n");
+    let mut fs = fresh();
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+    // A check that does something else (here: a dl() attempt) is not trusted.
+    let other = ERP_IMAP.replace("            return false;\n", "            return dl( 'imap.so' );\n");
+    let fx = Fixture::new("r6erp3").file("includes/Imap.php", &other);
+    let mut fs = fresh();
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+    // A constructor that calls the function before the check.
+    let early = ERP_IMAP.replace("        set_time_limit( 3000 );\n", "        imap_open( $host, $user, $pass );\n");
+    let fx = Fixture::new("r6erp4").file("includes/Imap.php", &early);
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.imap_openRemoved", "error", "includes/Imap.php", 7)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+}
+
+#[test]
+fn r6_r5_multi_line_version_ternary_guards_the_old_call() {
+    // export-wp-page-to-static-html 6.0.8.1 includes/url/url_to_absolute.php:107-109
+    let src = "<?php\nfunction wp_to_html_abs($path, $outPath) {\n    if (function_exists('mb_strrpos')) {\n        $mb_strrpos = (version_compare(PHP_VERSION, '7.4', '>=')\n            ? mb_strrpos($path, '/', 0, 'UTF-8')\n            : mb_strrpos($path, '/', 'UTF-8'));\n        return $mb_strrpos;\n    }\n    return 0;\n}\n";
+    let fx = Fixture::new("r6tern").file("u.php", src);
+    let mut fs = vec![pfm(MB_STRRPOS_RULE, "error", "u.php", 6, MB_STRRPOS_MSG)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "compatible", "{}", fs[0].message);
+    // The old call on the new-PHP side still breaks.
+    let swapped = src.replace("            ? mb_strrpos($path, '/', 0, 'UTF-8')\n            : mb_strrpos($path, '/', 'UTF-8'));", "            ? mb_strrpos($path, '/', 'UTF-8')\n            : mb_strrpos($path, '/', 0, 'UTF-8'));");
+    let fx = Fixture::new("r6tern2").file("u.php", &swapped);
+    let mut fs = vec![pfm(MB_STRRPOS_RULE, "error", "u.php", 5, MB_STRRPOS_MSG)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+}
+
+#[test]
+fn r6_r10_package_polyfills_of_removed_functions_and_constants() {
+    // php-imap2 bootstrap.php (acymailing 11.1.2): defines imap_* and IMAP constants when missing.
+    let boot = "<?php\nuse AcyMailing\\Libraries\\Imap2\\Connection;\nif (!defined('OP_SILENT')) {\n    define('OP_SILENT', 16);\n}\ndefined('IMAP_OPENTIMEOUT') || define('IMAP_OPENTIMEOUT', 1);\nif (!function_exists('imap_open')) {\n    /** @codeCoverageIgnore */\n    function imap_open($mailbox, $user, $password, $flags = 0)\n    {\n        return Connection::open($mailbox, $user, $password, $flags);\n    }\n}\n";
+    let helper = "<?php\nnamespace AcyMailing\\Helpers;\nclass BounceHelper {\n    public function connect() {\n        require_once ACYM_LIBRARIES . 'Imap2/bootstrap.php';\n        imap_timeout(IMAP_OPENTIMEOUT, 10);\n        return imap_open($this->server, $this->user, $this->pass, OP_SILENT);\n    }\n}\n";
+    let fx = Fixture::new("r6poly").file("back/Libraries/Imap2/bootstrap.php", boot).file("back/Helpers/BounceHelper.php", helper);
+    let mut fs = vec![
+        pf("Constants.RemovedConstants.imap_opentimeoutRemoved", "error", "back/Helpers/BounceHelper.php", 6),
+        pf("FunctionUse.RemovedFunctions.imap_openRemoved", "error", "back/Helpers/BounceHelper.php", 7),
+        pf("Constants.RemovedConstants.op_silentRemoved", "error", "back/Helpers/BounceHelper.php", 7),
+    ];
+    full(fx.path(), &mut fs);
+    assert!(fs.iter().all(|f| f.severity == "info"), "{:?}", sev(&fs));
+    assert!(fs[1].message.contains("this package defines its own imap_open()"), "{}", fs[1].message);
+    // imap_timeout() is not defined by the package: still an error.
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.imap_timeoutRemoved", "error", "back/Helpers/BounceHelper.php", 6)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+    // A namespaced "polyfill" defines Ns\imap_open(), not the global function.
+    let fx = Fixture::new("r6poly2").file("lib/boot.php", &boot.replace("<?php\n", "<?php\nnamespace Acme;\n")).file("back/Helpers/BounceHelper.php", helper);
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.imap_openRemoved", "error", "back/Helpers/BounceHelper.php", 7)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+    // A deprecated function still exists in PHP, so PHP's own copy runs and warns: unchanged.
+    let fx = Fixture::new("r6poly3").file("compat.php", "<?php\nif (!function_exists('utf8_encode')) {\n    function utf8_encode($s) { return $s; }\n}\n").file("a.php", "<?php\n$x = utf8_encode('a');\n");
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.utf8_encodeDeprecated", "warning", "a.php", 2)];
+    full(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "warning");
+}
+
+#[test]
+fn r6_r10_guarded_polyfill_in_a_file_that_also_aliases_classes() {
+    // wpjam-basic 7.1.5 public/wpjam-compat.php: class_alias() calls, then function polyfills.
+    let compat = "<?php\nclass_alias('WPJAM_Option_Items', 'WPJAM_Option');\nclass WPJAM_Compat_Shim {}\nif(!function_exists('clamp')){\n\tfunction clamp($value, $min, $max){\n\t\treturn max($min, min($max, $value));\n\t}\n}\n";
+    let user = "<?php\nclass WPJAM_Args {\n    public function number() {\n        return clamp((int)$this->n, 0, 100);\n    }\n}\n";
+    let fx = Fixture::new("r6wpjam").file("public/wpjam-compat.php", compat).file("includes/class-wpjam-args.php", user);
+    let mut fs = vec![pf("FunctionUse.NewFunctions.clampFound", "error", "includes/class-wpjam-args.php", 4)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "compatible", "{}", fs[0].message);
+    // Without the polyfill the call still breaks.
+    let fx = Fixture::new("r6wpjam2").file("includes/class-wpjam-args.php", user);
+    let mut fs = vec![pf("FunctionUse.NewFunctions.clampFound", "error", "includes/class-wpjam-args.php", 4)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+}
+
+#[test]
+fn r6_r9e_parent_in_a_closure_is_not_a_compile_error() {
+    // woo-payment-gateway 3.2.86 includes/class-wc-braintree-frontend-scripts.php:254
+    let src = "<?php\nclass WC_Braintree_Frontend_Scripts {\n    public function print_footer_scripts() {\n        $gateways = array_filter( $all, function ( $gateway ) {\n            $is_available = function () {\n                return parent::is_available();\n            };\n            $is_available = $is_available->bindTo( $gateway, 'WC_Braintree_Payment_Gateway' );\n            return $is_available();\n        } );\n    }\n    public function other() {\n        return parent::other();\n    }\n}\n";
+    let rule = "Classes.RemovedOrphanedParent.Removed";
+    let fx = Fixture::new("r6par").file("s.php", src);
+    let mut fs = vec![pf(rule, "error", "s.php", 6)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "compatible", "{}", fs[0].message);
+    // In a named method of a class without a parent: a compile error on PHP 8.
+    let mut fs = vec![pf(rule, "error", "s.php", 13)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+    // Arrow functions are closures too.
+    let fx = Fixture::new("r6par2").file("a.php", "<?php\nclass A {\n    function m() {\n        $f = fn() => parent::x();\n    }\n}\n");
+    let mut fs = vec![pf(rule, "error", "a.php", 4)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "compatible");
+}
+
+#[test]
+fn r6_r9f_literal_nested_ternary_in_an_array_value_is_folded() {
+    // responsive-block-editor-addons 2.3.0 frontend-styles.php:17320 (runs on PHP 8.3: `t`).
+    let rule = "Operators.RemovedTernaryAssociativity.Removed";
+    let run = |line: &str| {
+        let src = format!("<?php\nfunction rbea_styles() {{\n    $background_keys = array(\n{line}\n    );\n    return $background_keys;\n}}\n");
+        let fx = Fixture::new("r6lt").file("s.php", &src);
+        let mut fs = vec![pf(rule, "error", "s.php", 4)];
+        full(fx.path(), &mut fs);
+        verdict_of(&fs)
+    };
+    assert_eq!(run("        'buttonStyleToggle' => 'buttonRounded' ? 'rounded' : 'buttonTransparent' ? 'transparent' : '',"), "compatible");
+    // A variable condition is not folded: a fatal error on PHP 8.
+    assert_eq!(run("        'buttonStyleToggle' => $rounded ? 'rounded' : 'buttonTransparent' ? 'transparent' : '',"), "breaks");
+    // Outside an array literal nothing is folded first, even with literals (fatal on PHP 8.3).
+    let fx = Fixture::new("r6lt2").file("s.php", "<?php\nfunction f() {\n    $x = 'a' ? 'b' : 'c' ? 'd' : 'e';\n    return $x;\n}\n");
+    let mut fs = vec![pf(rule, "error", "s.php", 3)];
+    full(fx.path(), &mut fs);
+    assert_eq!(verdict_of(&fs), "breaks");
+}
+
+#[test]
+fn r6_r9f_pattern_without_valid_delimiters_is_info() {
+    // wc-shippo-shipping 1.5.21 GetOrder.php:90: '^' opens the pattern and is never closed.
+    let rule = "ParameterValues.RemovedPCREModifiers.Removed";
+    let run = |line: &str| {
+        let src = format!("<?php\nfunction shippo_route($url) {{\n{line}\n    return $route;\n}}\n");
+        let fx = Fixture::new("r6re").file("g.php", &src);
+        let mut fs = vec![pf(rule, "error", "g.php", 3)];
+        full(fx.path(), &mut fs);
+        (verdict_of(&fs), fs.len())
+    };
+    assert_eq!(run("    $route = preg_replace('^.*orders/', 'orders/', $url);"), ("compatible".to_string(), 1));
+    assert_eq!(run("    $route = preg_replace('abc', 'x', $url);").0, "compatible");
+    // A valid pattern with no `e` modifier is a misread: dropped.
+    assert_eq!(run("    $route = preg_replace('#^.*orders/#i', 'orders/', $url);"), ("compatible".to_string(), 0));
+    // A real /e pattern still breaks.
+    assert_eq!(run("    $route = preg_replace('/(\\w+)/e', 'strtoupper(\"$1\")', $url);").0, "breaks");
+    assert_eq!(run("    $route = preg_replace('{x}ie', 'y', $url);").0, "breaks");
 }

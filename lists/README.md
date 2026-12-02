@@ -30,7 +30,9 @@ Invalid entries are skipped with a warning; duplicates are scanned once.
 
 Each run scans only what is not published yet: an entry is skipped when
 `/v1/wordpress-{plugin|theme}/{slug}/{version}.json` already exists on the site. Entries that are closed or
-removed on WordPress.org are not scanned. After an engine or rules change, or with the `force_full` input,
+removed on WordPress.org are not scanned; the publish step lists them in `v1/_closed.json` (rebuilt every run)
+and their page then says "Closed on WordPress.org: no longer available" (noindex, no verdict, left out of lists and
+the sitemap). Their earlier result files stay for sites that still run them. After an engine or rules change, or with the `force_full` input,
 everything in the lists is rescanned. Details: `docs/ops/runbook.md`, section 2.
 
 ## Sources

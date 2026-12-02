@@ -699,8 +699,16 @@ fn ternary_side(lines: &[String], i: usize, start: usize, target: usize, rule_id
         }
     }
     if i != target {
-        let first = text[line_off..].find(|c: char| !c.is_whitespace()).map_or(line_end, |k| line_off + k);
-        if else_r.start <= first && line_end <= else_r.end {
+        let mut first = text[line_off..].find(|c: char| !c.is_whitespace()).map_or(line_end, |k| line_off + k);
+        // A line that starts with the ternary's own `:` (or `?`) lies wholly in the part after it:
+        // `cond` newline `? new(...)` newline `: old(...)`.
+        let at = text.as_bytes().get(first).copied();
+        if (first + 1 == else_r.start && at == Some(b':')) || (first + 1 == then_r.start && at == Some(b'?')) {
+            first += 1;
+        }
+        // Only closing brackets and the statement end may follow the part on this line.
+        let closes = |end: usize| end <= line_end && text[end..line_end].chars().all(|ch| ch.is_whitespace() || ch == ')' || ch == ';' || ch == ',');
+        if else_r.start <= first && (line_end <= else_r.end || closes(else_r.end)) {
             return Some(false);
         }
         if then_r.start <= first && line_end <= then_r.end {
@@ -1075,10 +1083,17 @@ pub fn apply_guards_to(root: &Path, findings: &mut [crate::model::Finding], seve
         };
         let mut guarded = false;
 
-        // Short-circuit on the finding line: `!function_exists('x') || ... x(...)`.
+        // Short-circuit on the finding line: `!function_exists('x') || ... x(...)`, also with `or`.
         if let Some(re) = &ident_re {
-            let tail = Regex::new(r#"^[a-z0-9_]*['"]\s*\)\s*\)*\s*\|\|"#).unwrap();
+            let tail = Regex::new(r#"^[a-z0-9_]*['"]\s*\)\s*\)*\s*(\|\||\bor\b)"#).unwrap();
             guarded = re.captures_iter(&lines[target]).any(|c| c.get(1).is_some() && tail.is_match(&lines[target][c.get(0).unwrap().end()..]));
+        }
+        // `ini_get('<directive removed before PHP 8>') !== false && ... X`: ini_get() of a directive
+        // PHP no longer has returns false, so the rest of the condition never runs on the target.
+        if !guarded && f.severity == "error" {
+            if let Some(id) = &ident {
+                guarded = removed_ini_short_circuit(&lines[target], id);
+            }
         }
 
         for i in (start..=target).rev() {
@@ -1285,6 +1300,38 @@ pub fn apply_guards_to(root: &Path, findings: &mut [crate::model::Finding], seve
     }
 }
 
+/// INI directives that no PHP 8 version has, so `ini_get()` of them returns false there.
+const INI_REMOVED_BEFORE_8: &[&str] = &[
+    "mbstring.func_overload",
+    "safe_mode",
+    "magic_quotes_gpc",
+    "magic_quotes_runtime",
+    "magic_quotes_sybase",
+    "register_globals",
+    "register_long_arrays",
+    "allow_call_time_pass_reference",
+    "asp_tags",
+    "always_populate_raw_post_data",
+    "track_errors",
+];
+
+/// True when `line` (lower case) holds `ini_get('<removed directive>') !== false &&` (or a bare
+/// `ini_get('<removed directive>') &&`) and the identifier `id` appears after it in the same
+/// `&&` chain: that part is never evaluated on PHP 8.
+fn removed_ini_short_circuit(line: &str, id: &str) -> bool {
+    let names = INI_REMOVED_BEFORE_8.iter().map(|n| regex::escape(n)).collect::<Vec<_>>().join("|");
+    let re = Regex::new(&format!(r#"(^|[^a-z0-9_$>:\\!])\\?ini_get\s*\(\s*['"]({names})['"]\s*\)\s*(?:!==?\s*\\?false\s*)?(&&|\band\b)"#)).unwrap();
+    let breaker = Regex::new(r"\|\||;|\bor\b|\?").unwrap();
+    let hit = re.find_iter(line).any(|m| {
+        let rest = &line[m.end()..];
+        let Some(k) = rest.find(id) else { return false };
+        // The match must not be part of a longer name (`mb_overload_string_x`).
+        let after_ok = rest[k + id.len()..].chars().next().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+        after_ok && !breaker.is_match(&rest[..k])
+    });
+    hit
+}
+
 /// Functions that exist on every PHP 8 site running WordPress (WordPress core polyfills
 /// `mb_strlen`/`mb_substr` in wp-includes/compat.php).
 const ALWAYS_EXISTS: &[&str] = &["mb_strlen", "mb_substr", "strlen", "substr", "strtolower", "strtoupper"];
@@ -1478,6 +1525,7 @@ pub fn apply_package_context(root: &Path, findings: &mut [crate::model::Finding]
             .collect()
     };
     let mut globals: Option<std::collections::BTreeSet<String>> = None;
+    let mut constants: Option<std::collections::BTreeSet<String>> = None;
     for f in findings.iter_mut().filter(|f| f.severity == "error" || f.severity == "warning") {
         let why: Option<String> = if f.rule_id.contains("RemovedCallingDestructAfterConstructorExit") {
             let pkg = package.get_or_insert_with(|| load(root));
@@ -1485,6 +1533,23 @@ pub fn apply_package_context(root: &Path, findings: &mut [crate::model::Finding]
         } else if f.rule_id.contains("RemovedPredefinedGlobalVariables.http_raw_post_data") {
             let t = files.entry(f.file.clone()).or_insert_with(|| strip_comments(&std::fs::read_to_string(root.join(&f.file)).unwrap_or_default()));
             raw_assign.is_match(t).then(|| "this file sets $HTTP_RAW_POST_DATA itself, so it does not rely on PHP to fill it".to_string())
+        } else if f.severity == "error" && (f.rule_id.contains(".RemovedFunctions.") || f.rule_id.contains(".RemovedConstants.")) {
+            // The package's own polyfill (php-imap2's bootstrap.php, a compat.php) defines the name
+            // when PHP lacks it, so the call or constant still works on the target. Errors only: a
+            // deprecated function still exists, so PHP's own copy runs and still warns.
+            match rule_ident(&f.rule_id) {
+                Some(name) => {
+                    let pkg = package.get_or_insert_with(|| load(root));
+                    let own = if f.rule_id.contains(".RemovedFunctions.") {
+                        globals.get_or_insert_with(|| global_functions(pkg)).contains(&name)
+                    } else {
+                        constants.get_or_insert_with(|| polyfill_constants(pkg)).contains(&name)
+                    };
+                    let what = if f.rule_id.contains(".RemovedFunctions.") { format!("{name}()") } else { name.to_uppercase() };
+                    own.then(|| format!("this package defines its own {what} when PHP does not have it, so the code works on every PHP version"))
+                }
+                None => None,
+            }
         } else if f.rule_id.contains(".NewFunctions.") {
             match rule_ident(&f.rule_id) {
                 Some(name) => {
@@ -1512,16 +1577,43 @@ pub fn apply_package_context(root: &Path, findings: &mut [crate::model::Finding]
     }
 }
 
-/// Lower-case names of functions declared in the global namespace: files with no `namespace`
-/// and no class/interface/trait/enum declaration (polyfill bootstrap files, function libraries).
+/// Lower-case names of functions declared in the global namespace: every function in files with
+/// no `namespace` and no class/interface/trait/enum declaration (polyfill bootstrap files, function
+/// libraries), plus, in any file without a `namespace`, a function declared directly inside
+/// `if (!function_exists('x')) {` (a polyfill next to classes, e.g. a `compat.php` that also
+/// aliases classes).
 fn global_functions(pkg: &[(String, String)]) -> std::collections::BTreeSet<String> {
     let ns = Regex::new(r"(?mi)^\s*namespace\s+[A-Za-z0-9_\\]+\s*[;{]").unwrap();
     let ty = Regex::new(r"(?mi)^\s*(abstract\s+|final\s+|readonly\s+)*(class|interface|trait|enum)\s+[A-Za-z_]").unwrap();
     let func = Regex::new(r"(?i)\bfunction\s+&?\s*([a-z0-9_]+)\s*\(").unwrap();
+    let guarded = Regex::new(r#"(?i)\bif\s*\(\s*!\s*\\?function_exists\s*\(\s*['"]\\?([a-z0-9_]+)['"]\s*\)\s*\)\s*\{\s*function\s+&?\s*([a-z0-9_]+)\s*\("#).unwrap();
     let mut out = std::collections::BTreeSet::new();
-    for (_, t) in pkg.iter().filter(|(_, t)| !ns.is_match(t) && !ty.is_match(t)) {
-        for c in func.captures_iter(t) {
-            out.insert(c[1].to_lowercase());
+    for (_, t) in pkg.iter().filter(|(_, t)| !ns.is_match(t)) {
+        if !ty.is_match(t) {
+            for c in func.captures_iter(t) {
+                out.insert(c[1].to_lowercase());
+            }
+        }
+        for c in guarded.captures_iter(t) {
+            if c[1].eq_ignore_ascii_case(&c[2]) {
+                out.insert(c[2].to_lowercase());
+            }
+        }
+    }
+    out
+}
+
+/// Lower-case names of constants the package defines itself when PHP does not:
+/// `if (!defined('X')) { define('X', ...); }` or `defined('X') || define('X', ...)` (also `or`).
+fn polyfill_constants(pkg: &[(String, String)]) -> std::collections::BTreeSet<String> {
+    let guarded = Regex::new(r#"(?i)\bif\s*\(\s*!\s*\\?defined\s*\(\s*['"]\\?([a-z0-9_]+)['"]\s*\)\s*\)\s*\{?\s*\\?define\s*\(\s*['"]\\?([a-z0-9_]+)['"]"#).unwrap();
+    let short = Regex::new(r#"(?i)\bdefined\s*\(\s*['"]\\?([a-z0-9_]+)['"]\s*\)\s*(?:\|\||\bor\b)\s*\\?define\s*\(\s*['"]\\?([a-z0-9_]+)['"]"#).unwrap();
+    let mut out = std::collections::BTreeSet::new();
+    for (_, t) in pkg {
+        for c in guarded.captures_iter(t).chain(short.captures_iter(t)) {
+            if c[1].eq_ignore_ascii_case(&c[2]) {
+                out.insert(c[2].to_lowercase());
+            }
         }
     }
     out
@@ -1731,9 +1823,12 @@ pub fn drop_rule_misreads(root: &Path, findings: &mut Vec<crate::model::Finding>
         }
         if f.rule_id.contains("Classes.RemovedOrphanedParent") {
             let t = text(&f.file);
-            let Some((_, l)) = line_at(&t, i) else { return Keep };
-            if !parent_call.is_match(l) {
+            let Some((off, l)) = line_at(&t, i) else { return Keep };
+            let Some(pm) = parent_call.find(l) else {
                 return Info("a bare word parent (for example parent.isObject()), not a parent:: call; this existing bug is not changed by the upgrade");
+            };
+            if in_closure(&t, off + pm.start()) {
+                return Info("inside a closure, whose class scope is only set when it is bound (for example with bindTo() to a child class), so PHP does not reject parent:: at compile time");
             }
             return Keep;
         }
@@ -1757,6 +1852,22 @@ pub fn drop_rule_misreads(root: &Path, findings: &mut Vec<crate::model::Finding>
                     return Info("inside a match expression, so this file already compiles only on PHP 8, where an unparenthesised nested ternary is a compile error; the rule misreads parenthesised ternaries here");
                 }
             }
+            if let Some((_, l)) = line_at(&t, i) {
+                if literal_ternary_in_array(l) {
+                    return Info("an array value whose first condition is a literal: PHP folds it at compile time, so there is no nested ternary left and every PHP version gives the same value");
+                }
+            }
+        }
+        if f.rule_id.contains("RemovedPCREModifiers") {
+            let t = text(&f.file);
+            let Some((_, l)) = line_at(&t, i) else { return Keep };
+            if let Some(pat) = preg_literal_pattern(l) {
+                match pcre_modifiers(&pat) {
+                    None => return Info("the pattern has no valid delimiters, so preg_*() rejects it (warning, null result) on every PHP version; the upgrade changes nothing"),
+                    Some(mods) if !mods.contains('e') => return Drop,
+                    _ => {}
+                }
+            }
         }
         Keep
     };
@@ -1774,6 +1885,85 @@ pub fn drop_rule_misreads(root: &Path, findings: &mut Vec<crate::model::Finding>
         }
         _ => true,
     });
+}
+
+/// True when byte `pos` of `t` (comments stripped) lies inside an anonymous function's body or on
+/// an arrow function's line: `function (...) use (...) { ... }`, `static function () {`, `fn() =>`.
+fn in_closure(t: &str, pos: usize) -> bool {
+    let m = code_mask(t);
+    let text = String::from_utf8_lossy(&m).to_string();
+    let line_start = text[..pos.min(text.len())].rfind('\n').map_or(0, |k| k + 1);
+    if Regex::new(r"\bfn\s*&?\s*\(").unwrap().is_match(&text[line_start..pos.min(text.len())]) {
+        return true;
+    }
+    let fn_re = Regex::new(r"\bfunction\b\s*&?\s*([a-z_][a-z0-9_]*)?\s*\(").unwrap();
+    let mut best: Option<(usize, bool)> = None;
+    for c in fn_re.captures_iter(&text) {
+        let w = c.get(0).unwrap();
+        if w.start() >= pos {
+            break;
+        }
+        let Some(pc) = match_forward(&m, w.end() - 1, b'(', b')') else { continue };
+        let mut k = pc + 1;
+        while k < m.len() && m[k] != b'{' && m[k] != b';' {
+            if m[k] == b'(' {
+                // `use (...)`
+                match match_forward(&m, k, b'(', b')') {
+                    Some(e) => k = e,
+                    None => break,
+                }
+            }
+            k += 1;
+        }
+        if k >= m.len() || m[k] != b'{' {
+            continue;
+        }
+        let Some(close) = match_forward(&m, k, b'{', b'}') else { continue };
+        if k < pos && pos < close && best.map_or(true, |(s, _)| w.start() > s) {
+            best = Some((w.start(), c.get(1).is_none()));
+        }
+    }
+    best.map_or(false, |(_, anon)| anon)
+}
+
+/// A literal: a quoted string without escapes or interpolation, a number, or true/false/null.
+const PHP_LITERAL: &str = r#"(?:'[^'\\]*'|"[^"\\$]*"|-?[0-9]+(?:\.[0-9]+)?|true|false|null)"#;
+
+/// `'key' => 'lit' ? a : b ? c : d` (also right after `array(` or `[`): an array value made of two
+/// unparenthesised ternaries whose first condition is a literal. PHP evaluates constant array
+/// values at compile time and folds `'lit' ? a : b` to `a` first, so no nested ternary is left
+/// and PHP 8 does not reject it (checked on PHP 8.3; a variable condition is still a fatal error).
+fn literal_ternary_in_array(line: &str) -> bool {
+    let re = Regex::new(&format!(r"(?i)(?:([^\s=])\s*=>|\barray\s*\(|\[)\s*{PHP_LITERAL}\s*\?[^?:;]*:[^?:;]*\?[^?:;]*:[^?;]*$")).unwrap();
+    let hit = re.captures_iter(line).any(|c| c.get(1).map_or(true, |p| p.as_str() != ")"));
+    hit
+}
+
+/// The first argument of a `preg_*()` call on the line when it is one quoted literal.
+fn preg_literal_pattern(line: &str) -> Option<String> {
+    let re = Regex::new(r#"(?i)\bpreg_[a-z_]+\s*\(\s*(?:'([^'\\]*)'|"([^"\\$]*)")\s*[,)]"#).unwrap();
+    let c = re.captures(line)?;
+    Some(c.get(1).or(c.get(2))?.as_str().to_string())
+}
+
+/// The modifiers of a PCRE pattern, or None when it has no valid delimiters (preg_*() then fails
+/// with a warning on every PHP version). Leading whitespace is skipped as PCRE does.
+fn pcre_modifiers(pat: &str) -> Option<String> {
+    let p = pat.trim_start();
+    let open = p.chars().next()?;
+    if open.is_ascii_alphanumeric() || open == '\\' || open.is_whitespace() {
+        return None;
+    }
+    let close = match open {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        c => c,
+    };
+    let body = &p[open.len_utf8()..];
+    let end = body.rfind(close)?;
+    Some(body[end + close.len_utf8()..].to_string())
 }
 
 enum Misread {
@@ -2343,6 +2533,7 @@ struct FnDecl {
 
 /// A class, trait, interface or enum: name, extended/implemented names, and body braces.
 struct TypeDecl {
+    name: String,
     parents: Vec<String>,
     open: usize,
     close: usize,
@@ -2385,7 +2576,7 @@ fn declarations(m: &[u8]) -> (Vec<FnDecl>, Vec<TypeDecl>) {
             .collect();
         let open = whole.end() - 1;
         let Some(close) = match_forward(m, open, b'{', b'}') else { continue };
-        tys.push(TypeDecl { parents, open, close });
+        tys.push(TypeDecl { name: c[2].to_string(), parents, open, close });
     }
     (fns, tys)
 }
@@ -2497,12 +2688,126 @@ pub fn apply_unreferenced_code(root: &Path, findings: &mut [crate::model::Findin
     }
 }
 
+/// Byte of the `{` that opens a declared function's body (masked code).
+fn fn_body_open(m: &[u8], d: &FnDecl) -> Option<usize> {
+    let paren = d.start + m[d.start..].iter().position(|&c| c == b'(')?;
+    let pc = match_forward(m, paren, b'(', b')')?;
+    let k = pc + m[pc..].iter().position(|&c| c == b'{')?;
+    (k < d.close).then_some(k)
+}
+
+/// For a constructor (body bytes `open..close`) that starts by throwing unless an extension is
+/// available, `if (!$this->check()) { throw ... }` or `if (!extension_loaded('x')) throw ...`:
+/// the name prefixes the check covers (`imap_` for `extension_loaded('imap')` or
+/// `function_exists('imap_open')`) and the byte where the throw ends. A `check()` method must be of
+/// the same class and do nothing but call `extension_loaded()` / `function_exists()`.
+fn ctor_requirement(text: &str, m: &[u8], fns: &[FnDecl], ty: &TypeDecl, open: usize, close: usize) -> Option<(Vec<String>, usize)> {
+    let body = &text[open..close];
+    let mbody_ctor = String::from_utf8_lossy(&m[open..close]).to_string();
+    let via_method = Regex::new(r"if\s*\(\s*!\s*(?:\$this\s*->\s*|self\s*::\s*|static\s*::\s*)([a-z_][a-z0-9_]*)\s*\(\s*\)\s*\)\s*\{?\s*throw\b[^;]*;").unwrap();
+    let direct = Regex::new(r#"if\s*\(\s*!\s*\\?(?:extension_loaded|function_exists)\s*\(\s*['"][a-z0-9_]+['"]\s*\)\s*\)\s*\{?\s*throw\b[^;]*;"#).unwrap();
+    let checks = Regex::new(r#"\b(extension_loaded|function_exists)\s*\(\s*['"]([a-z0-9_]+)['"]"#).unwrap();
+    let calls = Regex::new(r"\b([a-z_][a-z0-9_]*)\s*\(").unwrap();
+    // At the constructor's top level (not inside another block).
+    let top_level = |at: usize| m[open..open + at].iter().fold(0i64, |d, &c| d + (c == b'{') as i64 - (c == b'}') as i64) == 1;
+    let prefixes = |src: &str| -> Vec<String> {
+        let mut out: Vec<String> = checks
+            .captures_iter(src)
+            .map(|c| if &c[1] == "extension_loaded" { format!("{}_", &c[2]) } else { format!("{}_", c[2].split('_').next().unwrap_or("")) })
+            .filter(|p| p.len() > 2)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    if let Some(c) = via_method.captures(&mbody_ctor).filter(|c| top_level(c.get(0).unwrap().start())) {
+        let name = &c[1];
+        let d = fns.iter().find(|d| d.name == name && ty.open < d.start && d.start < ty.close)?;
+        let bo = fn_body_open(m, d)?;
+        let mbody = String::from_utf8_lossy(&m[bo + 1..d.close]).to_string();
+        let allowed = ["if", "return", "extension_loaded", "function_exists"];
+        if calls.captures_iter(&mbody).any(|k| !allowed.contains(&&k[1])) {
+            return None;
+        }
+        let p = prefixes(&text[bo + 1..d.close]);
+        return (!p.is_empty()).then(|| (p, open + c.get(0).unwrap().end()));
+    }
+    let c = direct.find(body).filter(|c| top_level(c.start()))?;
+    let p = prefixes(c.as_str());
+    (!p.is_empty()).then(|| (p, open + c.end()))
+}
+
+/// Removed extension functions and constants in a class whose constructor throws unless that
+/// extension is available (wp-erp's `Imap`): no object of the class exists without the extension,
+/// so its instance methods never run there. Kept as errors when the package has a subclass (which
+/// may skip the constructor) or creates objects without a constructor, and in static methods.
+pub fn apply_ctor_guards(root: &Path, findings: &mut [crate::model::Finding]) {
+    let wanted = |f: &crate::model::Finding| f.severity == "error" && f.line > 0 && (f.rule_id.contains(".RemovedFunctions.") || f.rule_id.contains(".RemovedConstants.")) && rule_ident(&f.rule_id).is_some();
+    if !findings.iter().any(wanted) {
+        return;
+    }
+    type Parsed = (String, Vec<u8>, Vec<FnDecl>, Vec<TypeDecl>);
+    let mut parsed: BTreeMap<String, Parsed> = BTreeMap::new();
+    let mut pkg: Option<String> = None;
+    let static_re = Regex::new(r"\bstatic\b").unwrap();
+    for f in findings.iter_mut().filter(|f| wanted(f)) {
+        let ident = rule_ident(&f.rule_id).unwrap_or_default();
+        let (text, m, fns, tys) = parsed.entry(f.file.clone()).or_insert_with(|| {
+            let t = strip_comments(&std::fs::read_to_string(root.join(&f.file)).unwrap_or_default()).to_lowercase();
+            let m = code_mask(&t);
+            let (a, b) = declarations(&m);
+            (t, m, a, b)
+        });
+        let Some((off, line)) = line_at(text, f.line as usize - 1) else { continue };
+        let pos = off + line.find(&ident).unwrap_or(0);
+        let Some(ty) = tys.iter().filter(|t| t.open < pos && pos < t.close).max_by_key(|t| t.open) else { continue };
+        let in_ty = |d: &&FnDecl| ty.open < d.start && d.start < ty.close;
+        let Some(ctor) = fns.iter().filter(in_ty).find(|d| d.name == "__construct") else { continue };
+        let Some(open) = fn_body_open(m, ctor) else { continue };
+        let Some((prefixes, after)) = ctor_requirement(text, m, fns, ty, open, ctor.close) else { continue };
+        // The method holding the finding: an instance method of this class, after the check if it
+        // is the constructor itself.
+        let Some(d) = fns.iter().filter(|d| d.start <= pos && pos <= d.close).max_by_key(|d| d.start) else { continue };
+        if !in_ty(&d) || (d.name == "__construct" && pos < after) {
+            continue;
+        }
+        let head_start = text[..d.start].rfind(|c| c == ';' || c == '{' || c == '}').map_or(0, |k| k + 1);
+        if static_re.is_match(&text[head_start..d.start]) {
+            continue;
+        }
+        let covered = prefixes.iter().any(|p| ident.starts_with(p.as_str()))
+            || (f.rule_id.contains(".RemovedConstants.") && prefixes.iter().any(|p| line.contains(p.as_str())));
+        if !covered {
+            continue;
+        }
+        let all = pkg.get_or_insert_with(|| {
+            WalkDir::new(root)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().map_or(false, |x| x == "php" || x == "inc"))
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .map(|t| strip_comments(&t).to_lowercase())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let sub = Regex::new(&format!(r"\bextends\s+\\?(?:[a-z0-9_]+\\)*{}\b", regex::escape(&ty.name))).unwrap();
+        if sub.is_match(all) || all.contains("newinstancewithoutconstructor") {
+            continue;
+        }
+        let ext = prefixes.iter().map(|p| p.trim_end_matches('_')).collect::<Vec<_>>().join("', '");
+        f.severity = "info".into();
+        f.confidence = "low".into();
+        f.message = format!("Guarded (the class constructor throws unless '{ext}' is available, so this code never runs without it): {}", f.message);
+    }
+}
+
 /// Every post-processing step the scanner runs on analyzer output, in order.
 pub fn post_process(root: &Path, rules_dir: &Path, findings: &mut Vec<crate::model::Finding>) {
     dedupe_findings(findings);
     apply_suppressions(rules_dir, findings);
     drop_rule_misreads(root, findings);
     apply_guards_to(root, findings, &["error", "warning"]);
+    apply_ctor_guards(root, findings);
     apply_version_selected_files(root, findings);
     apply_fallbacks(root, findings);
     apply_package_context(root, findings);

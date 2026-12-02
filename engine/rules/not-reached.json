@@ -78,5 +78,261 @@
     "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.libxml_disable_entity_loaderDeprecated",
     "reason": "the restore call only runs when $old_value is not null, and $old_value is only set inside the PHP_VERSION_ID < 80000 branch",
     "reviewed_by_date": "2026-11-22"
+  },
+  {
+    "slug": "s2member",
+    "version": "261120",
+    "file": "src/includes/classes/menu-pages.inc.php",
+    "rule_id": "PHPCompatibility.ControlStructures.ForbiddenBreakContinueOutsideLoop.FatalError",
+    "reason": "continue is inside a brace-less foreach whose body is an if/else-if chain, so it is inside the loop",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "ilab-media-tools",
+    "version": "4.7.5",
+    "file": "lib/mcloud-defuse/php-encryption/src/Core.php",
+    "rule_id": "PHPCompatibility.Constants.RemovedConstants.mb_overload_stringRemoved",
+    "reason": "MB_OVERLOAD_STRING is only read when ini_get('mbstring.func_overload') !== false, which is false on PHP 8",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "vimeography",
+    "version": "2.4.9",
+    "file": "lib/deprecated/deprecated.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved",
+    "reason": "create_function only defines class_alias() when it does not exist; class_alias is core since PHP 5.3",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "acymailing",
+    "version": "11.1.2",
+    "file": "back/Helpers/BounceHelper.php",
+    "rule_id": "PHPCompatibility.Constants.RemovedConstants.imap_opentimeoutRemoved",
+    "reason": "the bundled php-imap2 library defines every imap_* function and IMAP constant when the extension is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "acymailing",
+    "version": "11.1.2",
+    "file": "back/Helpers/BounceHelper.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_openRemoved",
+    "reason": "the bundled php-imap2 library defines every imap_* function and IMAP constant when the extension is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "acymailing",
+    "version": "11.1.2",
+    "file": "back/Helpers/BounceHelper.php",
+    "rule_id": "PHPCompatibility.Constants.RemovedConstants.op_silentRemoved",
+    "reason": "the bundled php-imap2 library defines every imap_* function and IMAP constant when the extension is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "acymailing",
+    "version": "11.1.2",
+    "file": "back/Helpers/BounceHelper.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_binaryRemoved",
+    "reason": "the bundled php-imap2 library defines every imap_* function and IMAP constant when the extension is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "acymailing",
+    "version": "11.1.2",
+    "file": "back/Helpers/BounceHelper.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_qprintRemoved",
+    "reason": "the bundled php-imap2 library defines every imap_* function and IMAP constant when the extension is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "acymailing",
+    "version": "11.1.2",
+    "file": "back/Libraries/Mailer/Mailer.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_errorsRemoved",
+    "reason": "the bundled php-imap2 library defines every imap_* function and IMAP constant when the extension is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_openRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_last_errorRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_pingRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_listRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_reopenRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_searchRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_fetchheaderRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_fetchstructureRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_fetchbodyRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.Constants.RemovedConstants.ft_peekRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_base64Removed",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_qprintRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_setflag_fullRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "erp",
+    "version": "2.0.1",
+    "file": "includes/Imap.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.imap_closeRemoved",
+    "reason": "every imap call comes after is_extension_loaded() throws when ext-imap is missing",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "wpjam-basic",
+    "version": "7.1.5",
+    "file": "includes/class-wpjam-args.php",
+    "rule_id": "PHPCompatibility.FunctionUse.NewFunctions.clampFound",
+    "reason": "clamp() is defined by the plugin in public/wpjam-compat.php under !function_exists('clamp')",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "wpjam-basic",
+    "version": "7.1.5",
+    "file": "includes/class-wpjam-list-table.php",
+    "rule_id": "PHPCompatibility.FunctionUse.NewFunctions.clampFound",
+    "reason": "clamp() is defined by the plugin in public/wpjam-compat.php under !function_exists('clamp')",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "export-wp-page-to-static-html",
+    "version": "6.0.8.1",
+    "file": "includes/url/url_to_absolute.php",
+    "rule_id": "PHPCompatibility.ParameterValues.RemovedMbStrrposEncodingThirdParam.Removed",
+    "reason": "the 3-argument mb_strrpos is the PHP < 7.4 side of a version_compare ternary",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "watu",
+    "version": "3.4.9",
+    "file": "controllers/questions.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.get_magic_quotes_gpcDeprecatedRemoved",
+    "reason": "!function_exists('get_magic_quotes_gpc') or ... short-circuits on PHP 8",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "responsive-block-editor-addons",
+    "version": "2.3.0",
+    "file": "classes/class-responsive-block-editor-addons-frontend-styles.php",
+    "rule_id": "PHPCompatibility.Operators.RemovedTernaryAssociativity.Removed",
+    "reason": "nested ternary with only literal operands is folded at compile time and does not fatal",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "wc-shippo-shipping",
+    "version": "1.5.21",
+    "file": "includes/ShippingCarrier/Shippo/EndPoint/GetOrder.php",
+    "rule_id": "PHPCompatibility.ParameterValues.RemovedPCREModifiers.Removed",
+    "reason": "the pattern has no valid delimiter; it fails the same way on every PHP version and has no /e modifier",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "woo-payment-gateway",
+    "version": "3.2.86",
+    "file": "includes/class-wc-braintree-frontend-scripts.php",
+    "rule_id": "PHPCompatibility.Classes.RemovedOrphanedParent.Removed",
+    "reason": "parent:: is inside a closure rebound to a class with a parent, which is valid",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "urvanov-syntax-highlighter",
+    "version": "2.9.2",
+    "file": "util/class-urvanov-syntax-highlighter-util.php",
+    "rule_id": "PHPCompatibility.ParameterValues.RemovedImplodeFlexibleParamOrder.Removed",
+    "reason": "get_var_str() is never called anywhere in the plugin",
+    "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "persian-woocommerce-shipping",
+    "version": "4.4.9",
+    "file": "includes/admin/class-settings.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved",
+    "reason": "create_function only runs for settings sections with a desc; no section in the plugin has one",
+    "reviewed_by_date": "2026-12-02"
   }
 ]

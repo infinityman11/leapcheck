@@ -1263,6 +1263,67 @@ fn write(out: &Path, rel: &str, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// File listing WordPress.org packages that are closed or removed, relative to the output folder:
+/// `{"schema": 1, "wordpress-plugin": {"<slug>": {"reason": "closed"|"removed", "closed_date": "YYYY-MM-DD"|null}}, "wordpress-theme": {...}}`.
+pub const CLOSED_FILE: &str = "v1/_closed.json";
+
+/// Why a package is no longer on WordPress.org.
+#[derive(Debug, Clone, PartialEq)]
+struct Closed {
+    /// "closed" (the directory closed it, API `"error": "closed"`) or "removed" (not found).
+    reason: String,
+    /// YYYY-MM-DD, when the API gives it.
+    date: Option<String>,
+}
+
+/// Read CLOSED_FILE. A missing or malformed file means nothing is closed.
+fn load_closed(out: &Path) -> BTreeMap<(Kind, String), Closed> {
+    let mut map = BTreeMap::new();
+    let Ok(t) = std::fs::read_to_string(out.join(CLOSED_FILE)) else { return map };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { return map };
+    let date = regex::Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").unwrap();
+    for kind in Kind::WP {
+        let Some(o) = v[kind.eco()].as_object() else { continue };
+        for (slug, e) in o {
+            if !valid_slug(slug) {
+                continue;
+            }
+            let reason = if e["reason"].as_str() == Some("removed") { "removed" } else { "closed" };
+            let d = e["closed_date"].as_str().filter(|d| date.is_match(d)).map(String::from);
+            map.insert((kind, slug.clone()), Closed { reason: reason.into(), date: d });
+        }
+    }
+    map
+}
+
+/// Page for a package WordPress.org no longer offers: noindex, no verdict, no findings.
+fn closed_page(p: &Pkg, c: &Closed, base: &str) -> String {
+    let noun = p.kind.noun();
+    let label = if c.reason == "removed" { "No longer on WordPress.org: no longer available" } else { "Closed on WordPress.org: no longer available" };
+    let when = c.date.as_deref().map(|d| format!(" on {}", esc(d))).unwrap_or_default();
+    let what = if c.reason == "removed" {
+        format!("This {noun} is no longer listed in the WordPress.org directory, so it can no longer be downloaded or installed from there.")
+    } else {
+        format!("WordPress.org closed this {noun}{when}, so it can no longer be downloaded or installed from there. A closure can be temporary.")
+    };
+    let wporg = format!("https://wordpress.org/{}/{}/", p.kind.dir(), esc(&p.slug));
+    let body = format!(
+        "<p class=\"small\"><a href=\"/{dir}/\">{plural}</a></p><h1>{name}</h1>\
+<div class=\"card\"><div class=\"chips\"><span class=\"chip unk\">❓ {label}</span></div>\
+<p>{what}</p><p>We no longer scan it and show no PHP compatibility result for it. If your site still runs it, test it on a staging copy before you upgrade PHP, and check its <a href=\"{wporg}\">WordPress.org page</a> for news.</p>\
+<p class=\"small\">Last version we scanned: {ver}.</p></div>",
+        dir = p.kind.dir(), plural = p.kind.plural_title(), name = esc(&p.display), ver = esc(&p.version),
+    );
+    page(
+        &branded(&format!("{}: {}", short_name(&p.display), if c.reason == "removed" { "no longer on WordPress.org" } else { "closed on WordPress.org" })),
+        &format!("{} is {} on WordPress.org and can no longer be installed from there.", p.display, if c.reason == "removed" { "no longer listed" } else { "closed" }),
+        &format!("{base}/{}/{}/", p.kind.dir(), p.slug),
+        true,
+        "",
+        &body,
+    )
+}
+
 /// LEAPCHECK_INDEX_PYTHON overrides the gate for /python/ pages only (same values as
 /// LEAPCHECK_INDEX_PLUGINS); unset = the same gate as plugins and themes.
 pub fn generate(rules: &Path, out: &Path, base: &str) -> Result<usize> {
@@ -1282,9 +1343,19 @@ fn generate_modes(rules: &Path, out: &Path, base: &str, wp_mode: IndexMode, py_m
     // Prune old WordPress version files and fold PyPI versions, on the merged tree, before reading it.
     let st = crate::compact::compact(out)?;
     eprintln!("{}", serde_json::json!({"level": "info", "step": "site", "msg": "compacted result files", "attrs": {"pruned": st.pruned, "folded": st.folded, "keep_versions": crate::compact::KEEP_VERSIONS}}));
-    let mut pkgs = load(out)?;
-    pkgs.sort_by(|a, b| b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)).then(a.slug.cmp(&b.slug)).then(a.kind.cmp(&b.kind)));
+    let pkgs = load(out)?;
+    // Packages WordPress.org reports as closed or removed (v1/_closed.json, written by the nightly
+    // publish from the API lookups): they get a short noindex "no longer available" page with no
+    // verdict, and are left out of every list, count, related block and the sitemap.
+    let closed = load_closed(out);
+    let (closed_pkgs, mut pkgs): (Vec<Pkg>, Vec<Pkg>) = pkgs.into_iter().partition(|p| closed.contains_key(&(p.kind, p.slug.clone())));
     let mut n = 0;
+    for p in &closed_pkgs {
+        let c = &closed[&(p.kind, p.slug.clone())];
+        write(out, &format!("{}/{}/index.html", p.kind.dir(), p.slug), &closed_page(p, c, base))?;
+        n += 1;
+    }
+    pkgs.sort_by(|a, b| b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)).then(a.slug.cmp(&b.slug)).then(a.kind.cmp(&b.kind)));
     let today = build_date();
     let mut sitemap = vec![(format!("{base}/"), today.clone()), (format!("{base}/about/how-we-scan/"), today.clone())];
     // Library index first: package pages link to each library's page.
@@ -1896,6 +1967,46 @@ mod tests {
         // Every sitemap entry carries a lastmod.
         assert!(sm.lines().filter(|l| l.starts_with("<url>")).all(|l| l.contains("<lastmod>")), "{sm}");
         assert!(sm.contains("<url><loc>https://x.test/privacy/</loc><lastmod>2026-11-16</lastmod></url>"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn closed_packages_get_a_noindex_page_without_a_verdict() {
+        let out = tmp_out("closed");
+        fixture(&out, Kind::Plugin, "gone-plugin", "Gone Plugin", "4.4.9", "breaks", 20_000);
+        fixture(&out, Kind::Plugin, "live-plugin", "Live Plugin", "1.0", "compatible", 20_000);
+        fixture(&out, Kind::Theme, "gone-theme", "Gone Theme", "2.0", "compatible", 9_000);
+        std::fs::write(out.join(CLOSED_FILE), serde_json::json!({
+            "schema": 1,
+            "wordpress-plugin": {"gone-plugin": {"reason": "closed", "closed_date": "2026-11-28"}, "../evil": {"reason": "closed"}},
+            "wordpress-theme": {"gone-theme": {"reason": "removed", "closed_date": null}},
+        }).to_string()).unwrap();
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::All).unwrap();
+        let gone = read(&out, "plugins/gone-plugin/index.html");
+        assert!(gone.contains("Closed on WordPress.org: no longer available") && gone.contains("closed this plugin on 2026-11-28"), "{gone}");
+        assert!(gone.contains("noindex"));
+        assert!(!gone.contains(breaks_label()) && !gone.contains("possible error") && !gone.contains("Compatible") && !gone.contains("PHP 8.4"), "no verdict: {gone}");
+        assert!(gone.contains("https://wordpress.org/plugins/gone-plugin/") && gone.contains("Last version we scanned: 4.4.9."));
+        let theme = read(&out, "themes/gone-theme/index.html");
+        assert!(theme.contains("No longer on WordPress.org: no longer available") && theme.contains("noindex") && theme.contains("https://wordpress.org/themes/gone-theme/"));
+        // Left out of the sitemap, the directories and the home counts; other pages are unchanged.
+        let sm = read(&out, "sitemap.xml");
+        assert!(!sm.contains("gone-plugin") && !sm.contains("gone-theme") && sm.contains("/plugins/live-plugin/"), "{sm}");
+        assert!(!read(&out, "plugins/index.html").contains("gone-plugin") && read(&out, "plugins/index.html").contains("live-plugin"));
+        assert!(!read(&out, "themes/index.html").contains("gone-theme"));
+        assert!(read(&out, "index.html").contains("1 plugins and 0 themes"), "home counts");
+        assert!(!read(&out, "plugins/live-plugin/index.html").contains("no longer available"));
+        assert!(!out.join("plugins/../evil").join("index.html").exists());
+        // The JSON results stay for sites that still run the package.
+        assert!(out.join("v1/wordpress-plugin/gone-plugin/4.4.9.json").is_file());
+        let _ = std::fs::remove_dir_all(&out);
+
+        // A missing or malformed file closes nothing.
+        let out = tmp_out("closed2");
+        fixture(&out, Kind::Plugin, "gone-plugin", "Gone Plugin", "4.4.9", "breaks", 20_000);
+        std::fs::write(out.join(CLOSED_FILE), "not json").unwrap();
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::All).unwrap();
+        assert!(read(&out, "plugins/gone-plugin/index.html").contains(breaks_label()));
         let _ = std::fs::remove_dir_all(&out);
     }
 
