@@ -334,5 +334,21 @@
     "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved",
     "reason": "create_function only runs for settings sections with a desc; no section in the plugin has one",
     "reviewed_by_date": "2026-12-02"
+  },
+  {
+    "slug": "goodbye-captcha",
+    "version": "3.7.1",
+    "file": "includes/vendor/MchCrypt/Core/Crypter.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.mcrypt_encryptDeprecatedRemoved",
+    "reason": "mcrypt_encrypt() (line 203) only runs after `if(!self::isMCryptExtensionLoaded()) { ... return ...; }`; that helper returns MchCrypt_Core_Generator::canUseMCrypt(), which requires function_exists('mcrypt_create_iv'), so the method returns before it on PHP 7.2+",
+    "reviewed_by_date": "2026-12-03"
+  },
+  {
+    "slug": "goodbye-captcha",
+    "version": "3.7.1",
+    "file": "includes/vendor/MchCrypt/Core/Crypter.php",
+    "rule_id": "PHPCompatibility.FunctionUse.RemovedFunctions.mcrypt_decryptDeprecatedRemoved",
+    "reason": "mcrypt_decrypt() (line 221) only runs after `if(!self::isMCryptExtensionLoaded()) { ... return ...; }`; that helper returns MchCrypt_Core_Generator::canUseMCrypt(), which requires function_exists('mcrypt_create_iv'), so the method returns before it on PHP 7.2+",
+    "reviewed_by_date": "2026-12-03"
   }
 ]

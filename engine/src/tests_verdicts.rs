@@ -1667,7 +1667,7 @@ fn n25_n27_hand_checked_never_reached_errors_are_info_for_that_version_only() {
 #[test]
 fn shipped_not_reached_entries_load_and_match_exact_versions() {
     let rules = rules();
-    assert!(rules.summary().contains("not_reached=42"), "{}", rules.summary());
+    assert!(rules.summary().contains("not_reached=44"), "{}", rules.summary());
     let cases = [
         ("wp-db-backup", "2.5.3", "wp-db-backup.php", "FunctionUse.RemovedFunctions.eachDeprecatedRemoved"),
         ("contact-form-plugin", "4.4.1", "contact_form.php", "FunctionUse.RemovedFunctions.eachDeprecatedRemoved"),
@@ -1679,6 +1679,8 @@ fn shipped_not_reached_entries_load_and_match_exact_versions() {
         ("maxbuttons", "9.8.6", "classes/buttons.php", "ParameterValues.NewExitAsFunctionCall.TypeError"),
         ("all-in-one-favicon", "4.8", "includes/aio-favicon-backend.php", "FunctionUse.RemovedFunctions.create_functionDeprecatedRemoved"),
         ("wordpress-importer", "0.9.7", "parsers/class-wxr-parser-simplexml.php", "FunctionUse.RemovedFunctions.libxml_disable_entity_loaderDeprecated"),
+        ("goodbye-captcha", "3.7.1", "includes/vendor/MchCrypt/Core/Crypter.php", "FunctionUse.RemovedFunctions.mcrypt_encryptDeprecatedRemoved"),
+        ("goodbye-captcha", "3.7.1", "includes/vendor/MchCrypt/Core/Crypter.php", "FunctionUse.RemovedFunctions.mcrypt_decryptDeprecatedRemoved"),
     ];
     for (slug, ver, file, rule) in cases {
         let mut fs = vec![pf(rule, "error", file, 1)];
@@ -2555,4 +2557,105 @@ fn r6_r9f_pattern_without_valid_delimiters_is_info() {
     // A real /e pattern still breaks.
     assert_eq!(run("    $route = preg_replace('/(\\w+)/e', 'strtoupper(\"$1\")', $url);").0, "breaks");
     assert_eq!(run("    $route = preg_replace('{x}ie', 'y', $url);").0, "breaks");
+}
+
+// ---------- accuracy review 2026-12-03: early return before an include, mdecrypt guard ----------
+
+const MCRYPT_IV: &str = "FunctionUse.RemovedFunctions.mcrypt_create_ivDeprecatedRemoved";
+
+/// random_compat-style loader: `head` (top of the file), then `tail` (the rest), naming b.php.
+fn loader_fixture(name: &str, loader: &str) -> Fixture {
+    Fixture::new(name)
+        .file("lib/random.php", loader)
+        .file("lib/random_bytes_mcrypt.php", "<?php\nfunction random_bytes($n) {\n    $buf = @mcrypt_create_iv($n, MCRYPT_DEV_URANDOM);\n    return $buf;\n}\n")
+        .file("inc/token.php", "<?php\nfunction tok() { return openssl_random_pseudo_bytes(16); }\n")
+}
+
+fn loader_verdict(name: &str, loader: &str) -> String {
+    let fx = loader_fixture(name, loader);
+    let mut fs = vec![pf(MCRYPT_IV, "error", "lib/random_bytes_mcrypt.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    verdict_of(&fs)
+}
+
+/// Not-reached mark for the mcrypt file with `loader` as lib/random.php.
+fn loader_marks_not_reached(name: &str, loader: &str) -> bool {
+    let fx = loader_fixture(name, loader);
+    let mut fs = vec![pf(MCRYPT_IV, "error", "lib/random_bytes_mcrypt.php", 3)];
+    detect::apply_version_selected_files(fx.path(), &mut fs);
+    fs[0].severity == "info"
+}
+
+#[test]
+fn r7_f1_file_loaded_only_after_new_php_early_return_is_not_reached() {
+    // paragonie/random_compat 2.x lib/random.php (patchstack, s2member, security-ninja).
+    let rc = "<?php\nif (!defined('PHP_VERSION_ID')) {\n    define('PHP_VERSION_ID', 50000);\n}\n\
+              if (PHP_VERSION_ID >= 70000) {\n    return;\n}\n$dir = dirname(__FILE__);\n\
+              if (!is_callable('random_bytes')) {\n    if (extension_loaded('mcrypt')) {\n        // See random_bytes_mcrypt.php\n        require_once $dir.DIRECTORY_SEPARATOR.'random_bytes_mcrypt.php';\n    }\n}\n";
+    let fx = loader_fixture("r7f1", rc);
+    let mut fs = vec![pf(MCRYPT_IV, "error", "lib/random_bytes_mcrypt.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "info", "{}", fs[0].message);
+    assert!(fs[0].message.starts_with("File only loaded on old PHP"), "{}", fs[0].message);
+    assert_eq!(verdict_of(&fs), "compatible");
+    // Same shapes: php-scoper's `\PHP_VERSION_ID`, a braceless return, version_compare().
+    for head in [
+        "if (\\PHP_VERSION_ID >= 70000) {\n    return;\n}",
+        "if (PHP_VERSION_ID >= 70000) return;",
+        "if (version_compare(PHP_VERSION, '7.0.0', '>=')) { return true; }",
+    ] {
+        let src = format!("<?php\n{head}\nrequire_once __DIR__ . '/random_bytes_mcrypt.php';\n");
+        assert_eq!(loader_verdict("r7f1b", &src), "compatible", "{head}");
+    }
+}
+
+#[test]
+fn r7_f1_early_return_limits() {
+    let req = "require_once __DIR__ . '/random_bytes_mcrypt.php';";
+    for (why, src) in [
+        // The check also lets new PHP through to the include.
+        ("other condition", format!("<?php\nif (PHP_VERSION_ID >= 70000 && $fast) {{ return; }}\n{req}\n")),
+        ("or condition", format!("<?php\nif (PHP_VERSION_ID >= 70000 || $x) {{ return; }}\n{req}\n")),
+        ("negated", format!("<?php\nif (!(PHP_VERSION_ID < 70000)) {{ return; }}\n{req}\n")),
+        // The return skips only old PHP, or a version that is still a target.
+        ("old-PHP return", format!("<?php\nif (PHP_VERSION_ID < 70000) {{ return; }}\n{req}\n")),
+        ("target version", format!("<?php\nif (PHP_VERSION_ID >= 80500) {{ return; }}\n{req}\n")),
+        // The body does more than return.
+        ("body", format!("<?php\nif (PHP_VERSION_ID >= 70000) {{ $a = 1; return; }}\n{req}\n")),
+        // Not at file level: the return leaves only the function.
+        ("nested", format!("<?php\nfunction load() {{\n    if (PHP_VERSION_ID >= 70000) {{ return; }}\n}}\n{req}\n")),
+        ("else if", format!("<?php\nif ($a) {{ }} else if (PHP_VERSION_ID >= 70000) {{ return; }}\n{req}\n")),
+        // The include comes before the return.
+        ("before", format!("<?php\n{req}\nif (PHP_VERSION_ID >= 70000) {{ return; }}\n")),
+        // PHP declares top-level functions and classes before the file runs: still callable.
+        ("function", format!("<?php\nif (PHP_VERSION_ID >= 70000) {{ return; }}\nfunction load() {{\n    {req}\n}}\n")),
+        ("class", format!("<?php\nif (PHP_VERSION_ID >= 70000) {{ return; }}\nclass L {{ static function load() {{ if (1) {{ {req} }} }} }}\n")),
+        ("closure", format!("<?php\nif (PHP_VERSION_ID >= 70000) {{ return; }}\n$f = fn() => {req}\n")),
+    ] {
+        assert!(!loader_marks_not_reached("r7f1n", &src), "{why}");
+        // The package also uses openssl: a low-confidence warning, not compatible.
+        assert_eq!(loader_verdict("r7f1n", &src), "issues", "{why}");
+    }
+    // Another file that includes it without the early return keeps the finding.
+    let fx = loader_fixture("r7f1o", &format!("<?php\nif (PHP_VERSION_ID >= 70000) {{ return; }}\n{req}\n"))
+        .file("inc/also.php", &format!("<?php\n{req}\n"));
+    let mut fs = vec![pf(MCRYPT_IV, "error", "lib/random_bytes_mcrypt.php", 3)];
+    full_as_is(fx.path(), &mut fs);
+    assert_ne!(fs[0].severity, "info", "{}", fs[0].message);
+}
+
+#[test]
+fn r7_f2_mdecrypt_uses_the_mcrypt_guard() {
+    // ircmaxell/random-lib AbstractMcryptMixer (wp-gatsby): test() checks the mcrypt extension.
+    let src = "<?php\nclass M {\n    static function test() { return extension_loaded('mcrypt'); }\n    function d($m, $i) { return mdecrypt_generic($m, $i); }\n}\n";
+    let fx = Fixture::new("r7f2").file("m.php", src);
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.mdecrypt_genericDeprecatedRemoved", "error", "m.php", 4)];
+    detect::apply_fallbacks(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "info");
+    assert!(fs[0].message.contains("'mcrypt'"), "{}", fs[0].message);
+    // A guard for some other extension does not count.
+    let fx = Fixture::new("r7f2b").file("m.php", &src.replace("'mcrypt'", "'mdecryptx'"));
+    let mut fs = vec![pf("FunctionUse.RemovedFunctions.mdecrypt_genericDeprecatedRemoved", "error", "m.php", 4)];
+    detect::apply_fallbacks(fx.path(), &mut fs);
+    assert_eq!(fs[0].severity, "error");
 }

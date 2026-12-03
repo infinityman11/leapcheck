@@ -4,7 +4,7 @@ Tags: php, php 8, compatibility, upgrade, php version
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.3
+Stable tag: 0.2.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -58,6 +58,8 @@ LeapCheck does not track you and does not contact any server until an administra
 After opt-in, the plugin makes plain HTTPS GET requests to the LeapCheck results service, one per installed plugin and per active (and parent) theme, for example:
 `https://leapcheck.vercel.app/v1/wordpress-plugin/contact-form-7/5.1.json`
 
+It also requests one shared list of plugins and themes that WordPress.org has closed (`https://leapcheck.vercel.app/v1/_closed.json`); this request contains nothing about your site. Closed plugins and themes show "Closed on WordPress.org: no longer maintained there" and no result.
+
 If that exact version is not in the database, it also requests the list of scanned versions for that plugin or theme (`.../contact-form-7/index.json`) and the result file of the closest scanned version. At most 25 requests are made per page load.
 
 * What is sent: the plugin or theme slug and its version number, as part of the file address. Like any web request, the server sees the IP address of your web server.
@@ -77,6 +79,9 @@ LeapCheck privacy policy: https://leapcheck.vercel.app/privacy/ . The service is
 Shows needed PHP extensions, library conflicts between plugins, and closest-version results.
 
 == Changelog ==
+
+= 0.2.4 =
+* Plugins and themes closed on WordPress.org now show "Closed on WordPress.org: no longer maintained there" instead of a result.
 
 = 0.2.3 =
 * Results with errors now read "Possible errors found (being verified)" while the scanner's error results are being re-checked.

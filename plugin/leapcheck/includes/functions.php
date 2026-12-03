@@ -182,6 +182,15 @@ function leapcheck_index_url( array $item ) {
 }
 
 /**
+ * Public URL of the list of packages WordPress.org has closed or removed.
+ *
+ * @return string
+ */
+function leapcheck_closed_url() {
+	return leapcheck_base_url() . '/v1/_closed.json';
+}
+
+/**
  * Transient key for a URL (max 172 chars; md5 keeps it short).
  * The "r2" prefix keeps records cached by older plugin versions (different shape) from being read.
  *
@@ -251,7 +260,7 @@ function leapcheck_fetch_state( $op = 'get' ) {
 /**
  * A result record without data.
  *
- * @param string $status ok|missing|error|pending.
+ * @param string $status ok|missing|error|pending|closed.
  * @param int    $fetched Time of the fetch, 0 if none.
  * @return array
  */
@@ -364,6 +373,71 @@ function leapcheck_get_result( array $item ) {
 	}
 	$alt['fallback'] = $closest;
 	return $alt;
+}
+
+/**
+ * Get the list of closed packages (one shared file, fetched and cached like a result file).
+ *
+ * @return array Record, see leapcheck_fetch_json(); `data` from leapcheck_parse_closed().
+ */
+function leapcheck_get_closed() {
+	return leapcheck_fetch_json( leapcheck_closed_url(), 'leapcheck_parse_closed' );
+}
+
+/**
+ * Validate and normalise a decoded list of closed packages. Pure function.
+ *
+ * Format: `{"schema": 1, "wordpress-plugin": {"<slug>": {"reason": ..., "closed_date": ...}}, "wordpress-theme": {...}}`.
+ *
+ * @param mixed $data Decoded JSON.
+ * @return array|null array( ecosystem => array( slug => true ) ), or null when invalid.
+ */
+function leapcheck_parse_closed( $data ) {
+	if ( ! is_array( $data ) || ! isset( $data['schema'] ) || 1 !== (int) $data['schema'] ) {
+		return null;
+	}
+	$closed = array();
+	foreach ( array( 'wordpress-plugin', 'wordpress-theme' ) as $ecosystem ) {
+		$closed[ $ecosystem ] = array();
+		if ( ! isset( $data[ $ecosystem ] ) || ! is_array( $data[ $ecosystem ] ) ) {
+			continue;
+		}
+		foreach ( array_keys( $data[ $ecosystem ] ) as $slug ) {
+			$slug = strtolower( (string) $slug );
+			if ( leapcheck_is_valid_part( $slug ) ) {
+				$closed[ $ecosystem ][ $slug ] = true;
+			}
+			if ( count( $closed[ $ecosystem ] ) >= 20000 ) {
+				break;
+			}
+		}
+	}
+	return $closed;
+}
+
+/**
+ * Get the record to show for an item, given the closed-packages record from leapcheck_get_closed().
+ *
+ * A package closed on WordPress.org gets status 'closed' and no data, so no verdict is shown even
+ * though older result files for it may still exist. While the closed list cannot be loaded, no
+ * result is shown either (status of the closed list); a missing list (404) means nothing is closed.
+ *
+ * @param array $item   Inventory item.
+ * @param array $closed Record from leapcheck_get_closed().
+ * @return array Record, see leapcheck_fetch_json(); status may also be 'closed'.
+ */
+function leapcheck_get_item_record( array $item, array $closed ) {
+	if ( $item['valid'] ) {
+		$status = isset( $closed['status'] ) ? $closed['status'] : 'error';
+		if ( 'ok' === $status ) {
+			if ( isset( $closed['data'][ $item['ecosystem'] ][ $item['slug'] ] ) ) {
+				return leapcheck_record( 'closed', $closed['fetched'] );
+			}
+		} elseif ( 'missing' !== $status ) {
+			return leapcheck_record( 'pending' === $status ? 'pending' : 'error', isset( $closed['fetched'] ) ? $closed['fetched'] : 0 );
+		}
+	}
+	return leapcheck_get_result( $item );
 }
 
 /**
@@ -575,12 +649,12 @@ function leapcheck_parse_result( $data ) {
  *
  * @param array  $record Result record from leapcheck_get_result().
  * @param string $target PHP version, e.g. '8.4'.
- * @return string compatible|issues|breaks|unknown|missing|pending|error
+ * @return string compatible|issues|breaks|unknown|missing|pending|closed|error
  */
 function leapcheck_item_verdict( array $record, $target ) {
 	if ( ! isset( $record['status'] ) || 'ok' !== $record['status'] ) {
 		$status = isset( $record['status'] ) ? $record['status'] : '';
-		return in_array( $status, array( 'missing', 'pending' ), true ) ? $status : 'error';
+		return in_array( $status, array( 'missing', 'pending', 'closed' ), true ) ? $status : 'error';
 	}
 	$key = 'php:' . $target;
 	return isset( $record['data']['targets'][ $key ]['verdict'] ) ? $record['data']['targets'][ $key ]['verdict'] : 'unknown';

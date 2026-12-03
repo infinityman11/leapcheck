@@ -136,7 +136,7 @@ function leapcheck_action_button( $action, $label, $class = 'button' ) {
 /**
  * Icon and label for a verdict.
  *
- * @param string $verdict compatible|issues|breaks|unknown|missing|pending|error.
+ * @param string $verdict compatible|issues|breaks|unknown|missing|pending|closed|error.
  * @return string[] array( icon, label )
  */
 function leapcheck_verdict_label( $verdict ) {
@@ -153,6 +153,8 @@ function leapcheck_verdict_label( $verdict ) {
 			return array( '❓', __( 'Not in database yet', 'leapcheck' ) );
 		case 'pending':
 			return array( '⏳', __( 'Not checked yet', 'leapcheck' ) );
+		case 'closed':
+			return array( 'ℹ️', __( 'Closed on WordPress.org: no longer maintained there', 'leapcheck' ) );
 		default:
 			return array( '❓', __( 'Could not be fetched', 'leapcheck' ) );
 	}
@@ -207,11 +209,13 @@ function leapcheck_render_page() {
 		);
 	}
 	if ( $consent ) {
+		// Closed packages first: they never show a verdict, even if old result files exist.
+		$closed = leapcheck_get_closed();
 		// Items in use first, so the per-page fetch limit is spent where the answer depends on it.
 		foreach ( array( true, false ) as $pass ) {
 			foreach ( $rows as $i => $row ) {
 				if ( $row['item']['active'] === $pass ) {
-					$rows[ $i ]['record'] = leapcheck_get_result( $row['item'] );
+					$rows[ $i ]['record'] = leapcheck_get_item_record( $row['item'], $closed );
 				}
 			}
 		}
@@ -277,6 +281,7 @@ function leapcheck_render_consent( array $items ) {
 		<ul class="leapcheck-list">
 			<li><?php esc_html_e( 'Only the plugin or theme folder name and its version number are used, as part of the file address.', 'leapcheck' ); ?></li>
 			<li><?php esc_html_e( 'If your exact version is not in the database, the list of scanned versions for that plugin or theme and the result of the closest version are downloaded the same way.', 'leapcheck' ); ?></li>
+			<li><?php esc_html_e( 'One public list of plugins and themes that WordPress.org has closed is also downloaded, so no result is shown for them.', 'leapcheck' ); ?></li>
 			<li><?php esc_html_e( 'These are plain downloads of public files. No site data is sent: no site address, no user data, no content, no settings.', 'leapcheck' ); ?></li>
 			<li><?php esc_html_e( 'Results are stored on this site for 12 hours. You can turn this off at any time, which also deletes the stored results.', 'leapcheck' ); ?></li>
 		</ul>
@@ -353,7 +358,7 @@ function leapcheck_render_summary( array $rows ) {
 			}
 			?>
 		</ul>
-		<p class="description"><?php esc_html_e( 'The summary counts active plugins and the active theme (and its parent). Inactive plugins are listed below but not counted. Items that are not in the database yet, not checked yet, or only checked in a different version count as "could not be checked exactly".', 'leapcheck' ); ?></p>
+		<p class="description"><?php esc_html_e( 'The summary counts active plugins and the active theme (and its parent). Inactive plugins are listed below but not counted. Items that are not in the database yet, not checked yet, closed on WordPress.org, or only checked in a different version count as "could not be checked exactly".', 'leapcheck' ); ?></p>
 		<?php leapcheck_render_requirements_summary( $rows ); ?>
 	</div>
 	<?php

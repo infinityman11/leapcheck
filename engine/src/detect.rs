@@ -1473,7 +1473,9 @@ pub fn apply_fallbacks(root: &Path, findings: &mut [crate::model::Finding]) {
     for f in findings.iter_mut().filter(|f| f.severity == "error") {
         let Some(ident) = rule_ident(&f.rule_id) else { continue };
         let key = ident.split('_').next().unwrap_or("").to_string();
-        let Some((ext, alts)) = FALLBACKS.iter().find(|(e, _)| *e == key) else { continue };
+        let Some((key, alts)) = FALLBACKS.iter().find(|(e, _)| *e == key) else { continue };
+        // `mdecrypt_*` functions belong to the mcrypt extension: guards name 'mcrypt'.
+        let ext = if *key == "mdecrypt" { "mcrypt" } else { *key };
         let guard = Regex::new(&format!(r#"(function_exists|extension_loaded|is_callable)\s*\(\s*['"]\\?{ext}"#)).unwrap();
         let text = file_cache
             .entry(f.file.clone())
@@ -2361,11 +2363,17 @@ pub fn dedupe_findings(findings: &mut Vec<crate::model::Finding>) {
 /// Files that are only loaded on old PHP: every line in the package that names the file picks it
 /// on the old-PHP side of a version check on that same line, e.g.
 /// `require(version_compare(PHP_VERSION, '5.3', '<') ? 'x-php52.php' : 'x.php')` or
-/// `if (PHP_VERSION_ID < 50300) require 'x-php52.php';`. Their findings become info.
+/// `if (PHP_VERSION_ID < 50300) require 'x-php52.php';`. A line that names the file after a
+/// file-level early return on new PHP also counts (paragonie/random_compat's lib/random.php:
+/// `if (PHP_VERSION_ID >= 70000) { return; }`, then `require_once '.../random_bytes_mcrypt.php'`),
+/// unless the line sits in a function or class body, which PHP declares before the file runs.
+/// Their findings become info.
 pub fn apply_version_selected_files(root: &Path, findings: &mut [crate::model::Finding]) {
     let version_guard = Regex::new(&format!("(?i){VERSION_GUARD}")).unwrap();
     let mut package: Option<Vec<(String, String)>> = None;
     let mut decided: BTreeMap<String, bool> = BTreeMap::new();
+    // Per referencing file: masked code and where it stops running on new PHP.
+    let mut stops: BTreeMap<String, Option<(usize, Vec<u8>)>> = BTreeMap::new();
     for f in findings.iter_mut().filter(|f| f.severity == "error" || f.severity == "warning") {
         let old_only = *decided.entry(f.file.clone()).or_insert_with(|| {
             let base = f.file.rsplit('/').next().unwrap_or(&f.file).to_lowercase();
@@ -2384,9 +2392,23 @@ pub fn apply_version_selected_files(root: &Path, findings: &mut [crate::model::F
                 if *file == f.file {
                     continue;
                 }
-                for line in text.lines() {
+                let mut off = 0;
+                for raw in text.split_inclusive('\n') {
+                    let line_start = off;
+                    off += raw.len();
+                    let line = raw.trim_end_matches(['\n', '\r']);
                     let Some(m) = name_re.find(line) else { continue };
                     refs += 1;
+                    let stop = stops.entry(file.clone()).or_insert_with(|| {
+                        let mask = code_mask(text);
+                        new_php_return_end(text, &mask).map(|end| (end, mask))
+                    });
+                    let at = line_start + m.start();
+                    if let Some((end, mask)) = stop {
+                        if at >= *end && !in_declaration(mask, at) {
+                            continue; // never reached on new PHP
+                        }
+                    }
                     let Some(v) = version_guard.find(line[..m.start()].as_ref()) else { return false };
                     let negated = line[..v.start()].trim_end_matches(|c: char| c.is_whitespace() || c == '(').ends_with('!');
                     let Some(dir) = version_dir(&line[v.start()..], MIN_TARGET_ID) else { return false };
@@ -2411,6 +2433,75 @@ pub fn apply_version_selected_files(root: &Path, findings: &mut [crate::model::F
             f.message = format!("File only loaded on old PHP (every include of it is selected by a PHP version check): {}", f.message);
         }
     }
+}
+
+/// Byte offset just after the first file-level early return on new PHP in `text` (lower-case
+/// code, comments stripped; `m` is its `code_mask`): an `if` statement at brace depth 0 whose whole
+/// condition is a PHP version check that selects only versions above every checked target, and
+/// whose body is only `return`, e.g. `if (PHP_VERSION_ID >= 70000) { return; }`. Code after it
+/// at the top level never runs on new PHP.
+fn new_php_return_end(text: &str, m: &[u8]) -> Option<usize> {
+    let ms = std::str::from_utf8(m).ok()?;
+    let if_re = Regex::new(r"\bif\s*\(").unwrap();
+    let exit = Regex::new(r"^\s*(?:\{\s*return\b[^;{}]*;\s*\}|return\b[^;{}]*;)").unwrap();
+    // Any other operator in the condition could let new PHP skip the return.
+    let other_ops = Regex::new(r"&&|\|\||\?|!|\b(and|or|xor)\b").unwrap();
+    let (mut depth, mut k) = (0i64, 0usize);
+    for hit in if_re.find_iter(ms) {
+        while k < hit.start() {
+            match m[k] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            k += 1;
+        }
+        if depth != 0 {
+            continue;
+        }
+        // Must start a statement (not `else if`, not an expression).
+        let before = ms[..hit.start()].trim_end();
+        if !(before.is_empty() || before.ends_with(';') || before.ends_with('{') || before.ends_with('}') || before.ends_with("<?php") || before.ends_with("<?")) {
+            continue;
+        }
+        let open = hit.end() - 1;
+        let Some(close) = match_forward(m, open, b'(', b')') else { continue };
+        // Fully qualified names (`\PHP_VERSION_ID`, as php-scoper writes them) read the same.
+        let cond = text[open + 1..close].trim().replace('\\', "");
+        // `!=` / `!==` are not version checks either, so any `!` disqualifies the condition.
+        if other_ops.is_match(&ms[open + 1..close]) || version_dir(&cond, MIN_TARGET_ID) != Some(VerDir::New) {
+            continue;
+        }
+        if let Some(e) = exit.find(&ms[close + 1..]) {
+            return Some(close + 1 + e.end());
+        }
+    }
+    None
+}
+
+/// True when byte `at` of masked code lies inside a function, closure, class, trait, interface or
+/// enum body. PHP declares top-level functions and classes when it compiles the file, so code in
+/// them can still run after a file-level `return`.
+fn in_declaration(m: &[u8], at: usize) -> bool {
+    let decl = Regex::new(r"\b(function|fn|class|trait|interface|enum)\b").unwrap();
+    let mut stack: Vec<bool> = Vec::new();
+    let mut stmt = 0usize;
+    for k in 0..at.min(m.len()) {
+        match m[k] {
+            b'{' => {
+                stack.push(decl.is_match(std::str::from_utf8(&m[stmt..k]).unwrap_or("function")));
+                stmt = k + 1;
+            }
+            b'}' => {
+                stack.pop();
+                stmt = k + 1;
+            }
+            b';' => stmt = k + 1,
+            _ => {}
+        }
+    }
+    // A reference outside any block can still sit in an arrow function or a closure expression.
+    stack.iter().any(|&d| d) || decl.is_match(std::str::from_utf8(&m[stmt..at.min(m.len())]).unwrap_or("function"))
 }
 
 /// Lower-case code view of PHP text (comments already stripped): string literals, heredocs and

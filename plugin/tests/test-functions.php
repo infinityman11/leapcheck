@@ -406,6 +406,58 @@ check( 'targets: the plugin reports only its known targets', array( '8.3', '8.4'
 check( 'targets: php:8.6 is not among them', ! in_array( '8.6', leapcheck_targets(), true ) );
 check( 'targets: known target unaffected by the extra one', 'compatible' === leapcheck_item_verdict( array( 'status' => 'ok', 'data' => $parsed_86 ), '8.4' ) );
 
+// ---- Closed packages: no verdict, even though old result files are still served ----
+$closed_json = json_encode(
+	array(
+		'schema'           => 1,
+		'wordpress-plugin' => array(
+			'urvanov-syntax-highlighter' => array( 'reason' => 'closed', 'closed_date' => '2026-11-25' ),
+			'../evil'                    => array( 'reason' => 'closed', 'closed_date' => null ),
+		),
+		'wordpress-theme'  => array( 'old-theme' => array( 'reason' => 'removed', 'closed_date' => null ) ),
+	)
+);
+$cl = leapcheck_parse_closed( json_decode( $closed_json, true ) );
+check( 'closed: list parses', is_array( $cl ) && isset( $cl['wordpress-plugin']['urvanov-syntax-highlighter'], $cl['wordpress-theme']['old-theme'] ) );
+check( 'closed: invalid slug dropped', ! isset( $cl['wordpress-plugin']['../evil'] ) && 1 === count( $cl['wordpress-plugin'] ) );
+check( 'closed: wrong schema rejected', null === leapcheck_parse_closed( array( 'schema' => 2 ) ) && null === leapcheck_parse_closed( 'x' ) );
+check( 'closed: url', 'https://leapcheck.vercel.app/v1/_closed.json' === leapcheck_closed_url() );
+
+reset_site();
+$GLOBALS['lc_http'][ leapcheck_closed_url() ]                     = array( 200, $closed_json );
+$GLOBALS['lc_http'][ $base . 'urvanov-syntax-highlighter/2.9.2.json' ] = array( 200, result_json( 'urvanov-syntax-highlighter', '2.9.2', 'breaks' ) );
+$GLOBALS['lc_http'][ $base . 'contact-form-7/5.1.json' ]            = array( 200, result_json( 'contact-form-7', '5.1', 'compatible' ) );
+$urvanov = leapcheck_make_item( 'plugin', 'urvanov-syntax-highlighter', 'Urvanov', '2.9.2', true );
+$closed  = leapcheck_get_closed();
+check( 'closed: list fetched once and ok', 'ok' === $closed['status'] && 1 === count( $GLOBALS['lc_requests'] ) );
+$r = leapcheck_get_item_record( $urvanov, $closed );
+check( 'closed: closed plugin gets status closed, no data', 'closed' === $r['status'] && null === $r['data'] );
+check( 'closed: its result file is never requested', 1 === count( $GLOBALS['lc_requests'] ) );
+check( 'closed: verdict is closed for every target, not the served breaks', array( 'closed', 'closed', 'closed' ) === array_map( function ( $t ) use ( $r ) { return leapcheck_item_verdict( $r, $t ); }, leapcheck_targets() ) );
+check( 'closed: open plugin still gets its result', 'compatible' === leapcheck_item_verdict( leapcheck_get_item_record( $item, $closed ), '8.4' ) );
+$same_slug_theme = leapcheck_make_item( 'theme', 'urvanov-syntax-highlighter', 'T', '2.9.2', true );
+check( 'closed: a theme with a closed plugin\'s slug is not closed', 'closed' !== leapcheck_get_item_record( $same_slug_theme, $closed )['status'] );
+$sum = leapcheck_summarize( array( array( 'item' => $urvanov, 'record' => $r ) ), '8.4' );
+check( 'closed: counts as could not be checked, never as a verdict', 'unchecked' === $sum['state'] && 1 === $sum['unchecked'] && 0 === $sum['breaks'] );
+new_page_load();
+$closed = leapcheck_get_closed();
+check( 'closed: list cached like the rest', 'ok' === $closed['status'] && 0 === count( $GLOBALS['lc_requests'] ) );
+
+reset_site();
+$GLOBALS['lc_http'][ $base . 'contact-form-7/5.1.json' ] = array( 200, result_json( 'contact-form-7', '5.1', 'compatible' ) );
+$closed = leapcheck_get_closed();
+check( 'closed: no list published (404) means nothing is closed', 'missing' === $closed['status'] && 'compatible' === leapcheck_item_verdict( leapcheck_get_item_record( $item, $closed ), '8.4' ) );
+
+reset_site();
+$GLOBALS['lc_http'][ leapcheck_closed_url() ]                     = array( 500 );
+$GLOBALS['lc_http'][ $base . 'urvanov-syntax-highlighter/2.9.2.json' ] = array( 200, result_json( 'urvanov-syntax-highlighter', '2.9.2', 'breaks' ) );
+$closed = leapcheck_get_closed();
+$r      = leapcheck_get_item_record( $urvanov, $closed );
+check( 'closed: list unavailable shows no verdict and fetches nothing more', 'error' === leapcheck_item_verdict( $r, '8.4' ) && 1 === count( $GLOBALS['lc_requests'] ) );
+
+reset_site( false );
+check( 'closed: no consent, no request', 'error' === leapcheck_get_closed()['status'] && 0 === count( $GLOBALS['lc_requests'] ) );
+
 // ---- Wording: "breaks" is shown as possible errors while results are being verified ----
 check( 'wording: breaks results are provisional', true === LEAPCHECK_BREAKS_PROVISIONAL );
 check( 'wording: breaks label says possible errors, being verified', 'Possible errors found (being verified)' === leapcheck_breaks_label() );
