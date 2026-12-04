@@ -301,7 +301,7 @@ Today `site::load()` reads only `v1/wordpress-plugin/`, so the 500 themes get JS
    - "What to do next": "Update the {name} theme…", support forum `https://wordpress.org/support/theme/{slug}/`; the "unknown" text says "theme";
    - not-affiliated line: "Not affiliated with the author of the {name} theme."
    - all theme-derived text HTML-escaped exactly like plugin text (`esc()`), JSON-LD `</` escaped.
-4. **Indexing gate:** same rule and same `LEAPCHECK_INDEX_PLUGINS=1` switch as plugin pages (noindex until the accuracy gate passes); sitemap gets `/themes/` and indexable theme pages only when the gate is open.
+4. **Indexing gate:** same rule and same `LEAPCHECK_INDEX_PLUGINS` switch as plugin pages. Since 2026-12-04 (accuracy gate passed) the default is `all`: every plugin and theme page with a verdict is indexable, closed packages and `/python/` stay noindex; set `compatible` or `none` to close it again.
 5. **Directory page** `/themes/`: same table as `/plugins/` (Theme, Version, PHP 8.4), sorted by active installs. Header nav gets a "Themes" link after "Plugins".
 6. **Libraries page:** a bundling theme links to `/themes/{slug}/`, not `/plugins/{slug}/`.
 7. **Home page:** counts read "{p} plugins and {t} themes scanned for PHP 8.4"; the search box may stay plugin-only for now.

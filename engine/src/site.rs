@@ -257,8 +257,9 @@ fn target_label(t: &str) -> String {
 
 /// Which package pages search engines may index (LEAPCHECK_INDEX_PLUGINS at build time; the same
 /// switch covers plugin and theme pages):
-///   "compatible" (default): only compatible pages, the verdict class that passed every accuracy review;
-///   "1"/"all": every page with a verdict (after the full accuracy gate passes); "0"/"none"/other: none.
+///   "1"/"all" (default since the accuracy gate passed on 2026-12-04): every page with a verdict;
+///   "compatible": only compatible pages; "0"/"none"/other: none.
+/// Closed packages and Python pages have their own noindex rules.
 /// Directory pages (/plugins/, /themes/ and their pagination) are indexable only in "all".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum IndexMode {
@@ -270,8 +271,8 @@ enum IndexMode {
 impl IndexMode {
     fn parse(v: Option<&str>) -> IndexMode {
         match v {
-            None | Some("compatible") => IndexMode::Compatible,
-            Some("1") | Some("all") => IndexMode::All,
+            Some("compatible") => IndexMode::Compatible,
+            None | Some("1") | Some("all") => IndexMode::All,
             _ => IndexMode::None,
         }
     }
@@ -1659,7 +1660,7 @@ mod tests {
 
     #[test]
     fn index_mode_parsing() {
-        assert_eq!(IndexMode::parse(None), IndexMode::Compatible);
+        assert_eq!(IndexMode::parse(None), IndexMode::All);
         assert_eq!(IndexMode::parse(Some("compatible")), IndexMode::Compatible);
         assert_eq!(IndexMode::parse(Some("all")), IndexMode::All);
         assert_eq!(IndexMode::parse(Some("1")), IndexMode::All);
