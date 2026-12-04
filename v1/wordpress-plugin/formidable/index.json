@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"7.1.1","name":"formidable","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-18T08:27:25Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":1},"php:8.4":{"errors":0,"verdict":"issues","warnings":2},"php:8.5":{"errors":0,"verdict":"issues","warnings":2}},"version":"7.0"}],"schema":1,"versions":["7.1","7.1.1"]}

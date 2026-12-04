@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"1.3.10","name":"cyrlitera","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-16T19:49:45Z","targets":{"php:8.3":{"errors":2,"verdict":"breaks","warnings":7},"php:8.4":{"errors":2,"verdict":"breaks","warnings":7},"php:8.5":{"errors":2,"verdict":"breaks","warnings":7}},"version":"1.3.8"}],"schema":1,"versions":["1.3.9","1.3.10"]}

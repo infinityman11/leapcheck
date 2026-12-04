@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"11.1.2","name":"lifterlms","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:13:43Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":1},"php:8.4":{"errors":0,"verdict":"issues","warnings":4},"php:8.5":{"errors":0,"verdict":"issues","warnings":5}},"version":"11.1.0"}],"schema":1,"versions":["11.1.1","11.1.2"]}

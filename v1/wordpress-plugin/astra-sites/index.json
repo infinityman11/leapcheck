@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"4.7.13","name":"astra-sites","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-18T08:24:53Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":2},"php:8.4":{"errors":0,"verdict":"issues","warnings":2},"php:8.5":{"errors":0,"verdict":"issues","warnings":2}},"version":"4.7.11"}],"schema":1,"versions":["4.7.12","4.7.13"]}
