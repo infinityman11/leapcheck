@@ -1,0 +1,94 @@
+# Publish simulation: runs the nightly scan's "Merge and publish" job (scan.yml) locally on fixture
+# results, for a full night, an incremental night on top of it and a night the guards must stop
+# (.github/scripts/publish_sim.sh). The job's run blocks are read from scan.yml itself, so a change to
+# the workflow, the engine (export, compaction, site generation), the plugin zip or the site content
+# that would break the nightly publish fails here first. No secrets; no network beyond the toolchains.
+name: Publish simulation
+
+on:
+  push:
+    paths:
+      - ".github/workflows/scan.yml"
+      - ".github/workflows/scan-shard.yml"
+      - ".github/workflows/publish-sim.yml"
+      - ".github/scripts/publish_sim.sh"
+      - "engine/**"
+      - "tools/php/**"
+      - "plugin/**"
+      - "content/**"
+      - "lists/**"
+  pull_request:
+    paths:
+      - ".github/workflows/scan.yml"
+      - ".github/workflows/scan-shard.yml"
+      - ".github/workflows/publish-sim.yml"
+      - ".github/scripts/publish_sim.sh"
+      - "engine/**"
+      - "tools/php/**"
+      - "plugin/**"
+      - "content/**"
+      - "lists/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-sim-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  simulate:
+    name: Merge and publish (simulated nights)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          tools: composer:v2
+          coverage: none
+
+      - name: Cache Composer downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-${{ hashFiles('tools/php/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Install PHP tools
+        # Same as the scan shards (scan-shard.yml); --no-plugins: never run Composer plugins/scripts.
+        run: |
+          cd tools/php
+          composer install --no-plugins --no-interaction --no-progress --prefer-dist
+          vendor/bin/phpcs --config-set installed_paths ../../phpcompatibility/php-compatibility,../../phpcsstandards/phpcsutils
+          vendor/bin/phpcs -i | grep -q PHPCompatibility
+
+      - name: Build release binary
+        working-directory: engine
+        run: cargo build --release --locked
+
+      - name: Simulate full, incremental and guarded publish nights
+        run: bash .github/scripts/publish_sim.sh

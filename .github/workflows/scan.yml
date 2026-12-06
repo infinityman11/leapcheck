@@ -552,8 +552,8 @@ jobs:
       # Files per deployment the host accepts: a 32,114-file Git deployment succeeded on 2026-11-21, so we
       # guard at 30,000 (docs/ops/runbook.md section 6). Over it, nothing is pushed.
       MAX_SITE_FILES: "30000"
-      # Abort when the site would lose more than 10% of its packages, or the scan success rate drops more
-      # than 10% (relative) versus the previous _meta.json (only when both runs attempted >= MIN_ATTEMPTS).
+      # Abort when the site would lose more than 10% of its packages, or failed scans rise by more than 10% of
+      # this run's scans versus the previous _meta.json (only when both runs attempted >= MIN_ATTEMPTS).
       MAX_DROP_PCT: "10"
       MIN_ATTEMPTS: "20"
     steps:
@@ -731,19 +731,22 @@ jobs:
           }
           shrink "WordPress packages" '(.counts.plugins // 0) + (.counts.themes // 0)'
           shrink "Python packages" '.counts.python // 0'
-          # 2. scanned_ok, as a share of the scans attempted, must not drop by more than MAX_DROP_PCT
-          #    (relative) versus the previous build, per ecosystem. Raw counts are not comparable between a
-          #    full and an incremental night, so the rate is compared; tiny nights are skipped.
+          # 2. Failed scans beyond the previous build's count must stay under MAX_DROP_PCT% of the scans
+          #    attempted, per ecosystem (tiny nights are skipped). A success *rate* is not comparable between
+          #    a full and an incremental night: packages that cannot be scanned (e.g. no pure-Python wheel)
+          #    have no result file, so every night retries them, and in a small incremental night that
+          #    constant tail of failures is a large share. Comparing failure counts absorbs that tail.
           rate() { # NAME OK_FIELD FAILED_FIELD
-            local ok_now att_now ok_prev att_prev q
-            q="[.counts.$2 // 0, ((.counts.$2 // 0) + (.counts.$3 // 0))] | @tsv"
-            read -r ok_now att_now < <(jq -r "$q" "$now")
-            read -r ok_prev att_prev < <(jq -r "$q" "$prev")
+            local ok_now fail_now ok_prev fail_prev att_now att_prev q
+            q="[.counts.$2 // 0, .counts.$3 // 0] | @tsv"
+            read -r ok_now fail_now < <(jq -r "$q" "$now")
+            read -r ok_prev fail_prev < <(jq -r "$q" "$prev")
+            att_now=$((ok_now + fail_now)); att_prev=$((ok_prev + fail_prev))
             if [ "$att_now" -ge "$MIN_ATTEMPTS" ] && [ "$att_prev" -ge "$MIN_ATTEMPTS" ] \
-               && [ $((ok_now * att_prev * 100)) -lt $((ok_prev * att_now * (100 - MAX_DROP_PCT))) ]; then
-              echo "::error::guard: $1 scan success fell from $ok_prev/$att_prev to $ok_now/$att_now (more than $MAX_DROP_PCT% lower); not publishing"; exit 1
+               && [ $(((fail_now - fail_prev) * 100)) -gt $((att_now * MAX_DROP_PCT)) ]; then
+              echo "::error::guard: $1 failed scans rose from $fail_prev (of $att_prev) to $fail_now (of $att_now), more than $MAX_DROP_PCT% of this run's scans; not publishing"; exit 1
             fi
-            echo "guard ok: $1 scanned_ok $ok_prev/$att_prev -> $ok_now/$att_now"
+            echo "guard ok: $1 scanned_ok/attempted $ok_prev/$att_prev -> $ok_now/$att_now (failed $fail_prev -> $fail_now)"
           }
           rate WordPress scanned_ok scan_failed
           rate Python python_scanned_ok python_scan_failed
