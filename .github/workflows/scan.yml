@@ -699,6 +699,7 @@ jobs:
                       plugins: $plugins, themes: $themes, versions: $versions,
                       python_list_entries: ($plan[0].python_list_entries // 0), planned_pypi: ($plan[0].planned_pypi // 0),
                       python_scanned_ok: ([$py[].ok] | add // 0), python_scan_failed: ([$py[].failed] | add // 0),
+                      python_unsupported: ([$py[].unsupported // 0] | add // 0),
                       python_deferred: ([$py[].deferred] | add // 0),
                       python: $python, python_versions: $py_versions}}' > public/v1/_meta.json
           cp "$RUNNER_TEMP/plan/php-versions.json" public/v1/php-versions.json
@@ -733,9 +734,11 @@ jobs:
           shrink "Python packages" '.counts.python // 0'
           # 2. Failed scans beyond the previous build's count must stay under MAX_DROP_PCT% of the scans
           #    attempted, per ecosystem (tiny nights are skipped). A success *rate* is not comparable between
-          #    a full and an incremental night: packages that cannot be scanned (e.g. no pure-Python wheel)
-          #    have no result file, so every night retries them, and in a small incremental night that
-          #    constant tail of failures is a large share. Comparing failure counts absorbs that tail.
+          #    a full and an incremental night: packages whose scan fails have no result file, so every night
+          #    retries them, and in a small incremental night that constant tail of failures is a large share.
+          #    Comparing failure counts absorbs that tail. PyPI releases with compiled code only are neither
+          #    ok nor failed (counts.python_unsupported): they get an `unknown` result with reason
+          #    unsupported_no_source, so the plan skips them until a new version appears.
           rate() { # NAME OK_FIELD FAILED_FIELD
             local ok_now fail_now ok_prev fail_prev att_now att_prev q
             q="[.counts.$2 // 0, .counts.$3 // 0] | @tsv"

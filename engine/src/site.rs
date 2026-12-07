@@ -317,6 +317,9 @@ struct Pkg {
     rank: Option<i64>,
     /// Ecosystem metadata from the export (PyPI: requires_python, python_classifiers, summary).
     meta: serde_json::Value,
+    /// The latest version was not checked: the release ships compiled code only (PyPI result reason
+    /// `unsupported_no_source`). Its page has no verdict and is noindex; it is left out of verdict counts.
+    unsupported: bool,
 }
 
 impl Pkg {
@@ -469,6 +472,7 @@ fn load_kind(out: &Path, kind: Kind, pkgs: &mut Vec<Pkg>) -> Result<()> {
             scanned_at: doc["scanned_at"].as_str().unwrap_or("").to_string(),
             rank: doc["metadata"]["rank"].as_i64(),
             meta: doc["metadata"].clone(),
+            unsupported: doc["targets"][kind.main_target()]["reason"].as_str() == Some(crate::pypi::UNSUPPORTED_NO_SOURCE),
             kind, slug, targets, components, requirements, history,
         });
     }
@@ -482,7 +486,7 @@ fn pkg_indexable(p: &Pkg, mode: IndexMode) -> bool {
     let main = p.main();
     let verdict = p.main_verdict();
     let has_unique = main.map_or(false, |t| !t.findings.is_empty()) || !p.components.is_empty() || !p.requirements.is_empty() || p.history.len() >= 2;
-    mode.allows(verdict) && (has_unique || p.installs.unwrap_or(0) >= 10_000 || p.rank.is_some())
+    !p.unsupported && mode.allows(verdict) && (has_unique || p.installs.unwrap_or(0) >= 10_000 || p.rank.is_some())
 }
 
 /// `lib_urls` maps a library name to its entry on the paginated library index.
@@ -539,6 +543,9 @@ fn learn_more(p: &Pkg, guides: &BTreeSet<String>) -> Vec<(&'static str, &'static
 /// `guides` holds the slugs of existing guides; `related` the "Also bundles" block (§5).
 #[allow(clippy::too_many_arguments)]
 fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: &BTreeMap<String, String>, guides: &BTreeSet<String>, related: &[(String, Vec<&Pkg>)], site: &Site) -> (String, bool) {
+    if p.unsupported {
+        return (unsupported_page(p, base), false);
+    }
     let kind = p.kind;
     let py = kind == Kind::Python;
     let noun = kind.noun();
@@ -743,6 +750,30 @@ fn pkg_page_with(p: &Pkg, fixes: &[Fix], base: &str, mode: IndexMode, lib_urls: 
     (page(&title, &desc, &canonical, !index, &jsonld, &b), index)
 }
 
+/// The note shown instead of a verdict for a release with nothing our static scan can read.
+pub const UNSUPPORTED_NOTE: &str = "Not checked: this release ships compiled code only, which LeapCheck's static scan can't read.";
+
+/// Page for a package whose latest release ships compiled code only: a neutral note, no verdict,
+/// no chips, noindex.
+fn unsupported_page(p: &Pkg, base: &str) -> String {
+    let kind = p.kind;
+    let home = format!("https://pypi.org/project/{}/", esc(&p.slug));
+    let body = format!(
+        "<p class=\"small\"><a href=\"/\">Home</a> › <a href=\"/{dir}/\">{plural}</a> › {name}</p><h1>{name}</h1>\
+<div class=\"card\"><p>{note}</p><p class=\"small\">Release: {ver} · <a href=\"/v1/{eco}/{slug}/index.json\">Raw data (JSON)</a> · <a href=\"/about/how-we-scan/\">How we scan</a></p></div>\
+<p>We read the published Python source of each release and never run or install it. This release has no pure-Python wheel or source archive on PyPI, so there is nothing for us to read. Check the project's changelog and issue tracker, linked from its <a href=\"{home}\">PyPI page</a>, and run your own tests on the new Python version.</p>",
+        dir = kind.dir(), plural = kind.plural_title(), name = esc(&p.display), note = UNSUPPORTED_NOTE, ver = esc(&p.version), eco = kind.eco(), slug = esc(&p.slug),
+    );
+    page(
+        &branded(&format!("{}: not checked", short_name(&p.display))),
+        &format!("{} {} ships compiled code only, so LeapCheck's static scan has not checked it.", p.display, p.version),
+        &format!("{base}/{}/{}/", kind.dir(), p.slug),
+        true,
+        "",
+        &body,
+    )
+}
+
 /// Previous / numbered / next links for page `n` of `pages`; empty when there is only one page.
 fn pager(n: usize, pages: usize, url: &dyn Fn(usize) -> String) -> String {
     if pages <= 1 {
@@ -771,6 +802,8 @@ fn directory_pages(pkgs: &[&Pkg], kind: Kind, base: &str, mode: IndexMode) -> Ve
 
 fn directory_pages_with(pkgs: &[&Pkg], kind: Kind, base: &str, mode: IndexMode, site: &Site) -> Vec<(String, String, String)> {
     let total = pkgs.len();
+    // Packages not checked (compiled code only) are listed but not counted as checked.
+    let checked = pkgs.iter().filter(|p| !p.unsupported).count();
     let pages = total.div_ceil(DIR_PAGE_SIZE).max(1);
     let url = |n: usize| if n == 1 { format!("/{}/", kind.dir()) } else { format!("/{}/page/{n}/", kind.dir()) };
     let against = site.versions_text(kind);
@@ -785,14 +818,14 @@ fn directory_pages_with(pkgs: &[&Pkg], kind: Kind, base: &str, mode: IndexMode, 
         let chunk = &pkgs[((n - 1) * DIR_PAGE_SIZE).min(total)..(n * DIR_PAGE_SIZE).min(total)];
         let mut rows = String::new();
         for p in chunk {
-            let v = p.main_verdict();
-            let _ = write!(rows, "<tr><td><a href=\"/{}/{}/\">{}</a></td><td>{}</td><td>{}</td></tr>", kind.dir(), esc(&p.slug), esc(&p.display), esc(&p.version), chip(v));
+            let v = if p.unsupported { "<span class=\"small\">Not checked (compiled code only)</span>".to_string() } else { chip(p.main_verdict()) };
+            let _ = write!(rows, "<tr><td><a href=\"/{}/{}/\">{}</a></td><td>{}</td><td>{}</td></tr>", kind.dir(), esc(&p.slug), esc(&p.display), esc(&p.version), v);
         }
         let mut b = String::new();
         if n > 1 {
             let _ = write!(b, "<p class=\"small\"><a href=\"/\">Home</a> › <a href=\"/{}/\">{}</a> › Page {n}</p>", kind.dir(), kind.plural_title());
         }
-        let _ = write!(b, "<h1>{} {} compatibility results{}</h1><p class=\"lead\">{total} {}s checked against {against}. More are added every night.</p>",
+        let _ = write!(b, "<h1>{} {} compatibility results{}</h1><p class=\"lead\">{checked} {}s checked against {against}. More are added every night.</p>",
             if kind == Kind::Python { "Python package" } else { kind.title() }, kind.runtime(), if n > 1 { format!(", page {n}") } else { String::new() }, kind.noun());
         if total == 0 {
             let _ = write!(b, "<p>No {}s scanned yet.</p>", kind.noun());
@@ -1448,7 +1481,8 @@ fn generate_modes(rules: &Path, out: &Path, base: &str, wp_mode: IndexMode, py_m
     }
 
     // Home
-    let counts = |kind: Kind| pkgs.iter().filter(|p| p.kind == kind).fold([0usize; 5], |mut c, p| {
+    // Packages not checked (compiled code only) have no verdict and are left out of every count.
+    let counts = |kind: Kind| pkgs.iter().filter(|p| p.kind == kind && !p.unsupported).fold([0usize; 5], |mut c, p| {
         match p.main_verdict() {
             "compatible" => c[0] += 1,
             "issues" => c[1] += 1,
@@ -1654,7 +1688,7 @@ mod tests {
         Pkg {
             kind, slug: slug.into(), display: slug.into(), installs: Some(installs), version: "1.0".into(), scanned_at: "2026-11-20".into(), targets,
             components: if unique { vec![("x".into(), None, "p".into(), "signature".into(), 0)] } else { vec![] },
-            requirements: vec![], history: vec![], rank: None, meta: serde_json::Value::Null,
+            requirements: vec![], history: vec![], rank: None, meta: serde_json::Value::Null, unsupported: false,
         }
     }
 
@@ -2060,6 +2094,42 @@ mod tests {
         assert!(home.contains("PHP is a trademark of The PHP Group. Python is a trademark of the Python Software Foundation."));
         // Vendored Python copies stay out of the WordPress library index.
         assert!(!read(&out, "libraries/index.html").contains("goodpkg"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn compiled_only_python_package_is_not_checked_noindex_and_not_counted() {
+        let out = tmp_out("pyunsup");
+        py_fixture(&out, "goodpkg", "compatible", 1);
+        py_fixture(&out, "oldpkg", "breaks", 2);
+        // As `leapcheck export` writes a compiled-only release (reason unsupported_no_source).
+        let d = out.join("v1/pypi/nativepkg");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.json"), serde_json::json!({"name": "nativepkg", "versions": ["2.0"], "latest": "2.0"}).to_string()).unwrap();
+        let t = serde_json::json!({"verdict": "unknown", "reason": "unsupported_no_source", "errors": 0, "warnings": 0, "findings": []});
+        std::fs::write(d.join("2.0.json"), serde_json::json!({
+            "name": "nativepkg", "version": "2.0", "display_name": "NativePkg", "active_installs": null, "scanned_at": "2026-11-29T10:00:00Z",
+            "targets": {"python:3.12": t, "python:3.13": t, "python:3.14": t}, "components": [], "requirements": [],
+            "metadata": {"rank": 3, "artifact": "none"},
+        }).to_string()).unwrap();
+        fixture(&out, Kind::Plugin, "plug", "Plug", "1.0", "compatible", 5000);
+        generate_with(Path::new("/nonexistent"), &out, "https://x.test", IndexMode::All).unwrap();
+        let html = read(&out, "python/nativepkg/index.html");
+        assert!(html.contains(UNSUPPORTED_NOTE), "{html}");
+        assert!(html.contains("noindex"), "never indexed, even under the most open gate");
+        for verdict in ["class=\"chip", "Not scannable", "Compatible", "Is NativePkg compatible", breaks_label()] {
+            assert!(!html.contains(verdict), "no verdict on the page: {verdict}");
+        }
+        assert!(!read(&out, "sitemap.xml").contains("/python/nativepkg/"));
+        // Listed in the directory without a verdict, but not counted as checked.
+        let dir = read(&out, "python/index.html");
+        assert!(dir.contains("<a href=\"/python/nativepkg/\">NativePkg</a>") && dir.contains("Not checked (compiled code only)"));
+        assert!(dir.contains("2 packages checked against"), "{dir}");
+        let home = read(&out, "index.html");
+        assert!(home.contains("<b>2</b> popular PyPI packages scanned for Python 3.13: <b>1</b> compatible, <b>0</b> run with warnings, <b>1</b> have errors"), "{home}");
+        // The JSON stays: the plan reads the version from index.json and skips it until a new release.
+        let idx: serde_json::Value = serde_json::from_str(&read(&out, "v1/pypi/nativepkg/index.json")).unwrap();
+        assert_eq!(idx["results"]["2.0"]["targets"]["python:3.13"]["reason"], "unsupported_no_source");
         let _ = std::fs::remove_dir_all(&out);
     }
 

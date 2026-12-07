@@ -31,8 +31,13 @@ pub struct PypiInfo {
     pub version: String,
     pub summary: Option<String>,
     pub meta: python::PyMeta,
-    pub artifact: Artifact,
+    /// None: the release has no pure-Python wheel and no usable sdist (typically compiled-only).
+    pub artifact: Option<Artifact>,
 }
+
+/// Result reason for a release with nothing our static scan can read: no pure-Python wheel and no
+/// usable sdist (.tar.gz/.zip), typically platform wheels with compiled code only.
+pub const UNSUPPORTED_NO_SOURCE: &str = "unsupported_no_source";
 
 /// A project name as given on the command line or in a list.
 pub fn valid_name(n: &str) -> bool {
@@ -46,7 +51,8 @@ pub fn valid_version(v: &str) -> bool {
 
 /// Pick the file to scan from a release's `urls`: a pure-Python wheel (`*-none-any.whl`) first,
 /// otherwise the sdist (.tar.gz or .zip). Yanked files are skipped. Only files.pythonhosted.org.
-pub fn select_artifact(urls: &[serde_json::Value]) -> Result<Artifact> {
+/// None when the release has neither (typically compiled-only platform wheels).
+pub fn select_artifact(urls: &[serde_json::Value]) -> Option<Artifact> {
     let mut wheel = None;
     let mut sdist = None;
     for u in urls {
@@ -72,7 +78,7 @@ pub fn select_artifact(urls: &[serde_json::Value]) -> Result<Artifact> {
             sdist = Some(a("sdist"));
         }
     }
-    wheel.or(sdist).context("no pure-Python wheel or sdist (.tar.gz/.zip) in this release")
+    wheel.or(sdist)
 }
 
 /// Parse a PyPI JSON API response (`/pypi/{name}/json` or `/pypi/{name}/{version}/json`).
@@ -95,7 +101,7 @@ pub fn parse_info(v: &serde_json::Value) -> Result<PypiInfo> {
         meta.requires_dist.extend(python::dist_name(r));
     }
     let urls = v.get("urls").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-    Ok(PypiInfo { name, version, summary: s("summary").filter(|x| !x.is_empty()), meta, artifact: select_artifact(&urls)? })
+    Ok(PypiInfo { name, version, summary: s("summary").filter(|x| !x.is_empty()), meta, artifact: select_artifact(&urls) })
 }
 
 fn pypi_info(name: &str, version: Option<&str>) -> Result<PypiInfo> {
@@ -190,7 +196,21 @@ pub fn scan_pypi(cli: &Cli, conn: &Connection, run: &trace::Run, name: &str, ver
     }
     let norm = python::normalize_name(name);
     let info = run.step("resolve_version", || pypi_info(&norm, version.as_deref()))?;
-    let a = info.artifact.clone();
+    let Some(a) = info.artifact.clone() else {
+        // Nothing to read (compiled-only release): record it as not checked for this version, so the
+        // nightly plan treats the version as done until a new one appears. Not a failed run.
+        for t in targets {
+            if python::parse_pyver(t).is_none() {
+                bail!("Python targets look like 3.13 (got {t}); pass --target 3.12,3.13,3.14");
+            }
+        }
+        run.note("resolve_version", &format!("{norm}@{} {UNSUPPORTED_NO_SOURCE}: no pure-Python wheel or sdist (.tar.gz/.zip) in this release", info.version))?;
+        store_extra(conn, &norm, Some(&info.name), json!({"rank": rank, "summary": info.summary, "artifact": "none"}))?;
+        store_extra(conn, &norm, None, info.meta.to_json())?;
+        run.step("store", || store_unsupported(conn, &run.id, &norm, &info.version, targets, UNSUPPORTED_NO_SOURCE))?;
+        trace::log(&run.id, "info", "store", UNSUPPORTED_NO_SOURCE, json!({"name": norm, "version": info.version}));
+        return Ok(());
+    };
     run.note("resolve_version", &format!("{norm}@{} {} {}", info.version, a.kind, a.url))?;
     store_extra(conn, &norm, Some(&info.name), json!({"rank": rank, "summary": info.summary, "artifact": a.kind, "artifact_file": a.filename}))?;
     let work = std::env::temp_dir().join(format!("leapcheck-{}", run.id));
@@ -211,6 +231,27 @@ pub fn scan_pypi(cli: &Cli, conn: &Connection, run: &trace::Run, name: &str, ver
     })();
     let _ = std::fs::remove_dir_all(&work);
     res
+}
+
+/// Store an `unknown` result with `reason` for every target of a release we could not read, replacing
+/// any earlier result, findings, components and requirements of that version.
+pub fn store_unsupported(conn: &Connection, run_id: &str, name: &str, version: &str, targets: &[String], reason: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("INSERT OR IGNORE INTO package_version (ecosystem, name, version) VALUES ('pypi', ?1, ?2)", params![name, version])?;
+    let pv: i64 = tx.query_row("SELECT id FROM package_version WHERE ecosystem='pypi' AND name=?1 AND version=?2", params![name, version], |r| r.get(0))?;
+    tx.execute("DELETE FROM component WHERE package_version_id=?1", params![pv])?;
+    tx.execute("DELETE FROM requirement WHERE package_version_id=?1", params![pv])?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    for t in targets {
+        let target = format!("python:{t}");
+        tx.execute("DELETE FROM result WHERE package_version_id=?1 AND target=?2", params![pv, target])?;
+        tx.execute(
+            "INSERT INTO result (package_version_id, target, run_id, verdict, errors, warnings, scanned_at, reason) VALUES (?1,?2,?3,'unknown',0,0,?4,?5)",
+            params![pv, target, run_id, now, reason],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -255,13 +296,13 @@ mod tests {
         ];
         assert_eq!(select_artifact(&urls).unwrap().kind, "wheel");
         assert_eq!(select_artifact(&urls[..2]).unwrap().filename, "pkg-1.0.tar.gz", "platform wheels are not used");
-        assert!(select_artifact(&urls[..1]).is_err());
+        assert!(select_artifact(&urls[..1]).is_none());
         // Other hosts and malformed digests are refused.
         let evil = vec![file("pkg-1.0-py3-none-any.whl", "bdist_wheel", "https://evil.example/pkg.whl"), json!({"filename": "pkg-1.0.tar.gz", "packagetype": "sdist", "url": format!("{base}p.tar.gz"), "digests": {"sha256": "zz"}})];
-        assert!(select_artifact(&evil).is_err());
+        assert!(select_artifact(&evil).is_none());
         let mut y = file("pkg-1.0-py2.py3-none-any.whl", "bdist_wheel", &format!("{base}w.whl"));
         y["yanked"] = json!(true);
-        assert!(select_artifact(&[y]).is_err());
+        assert!(select_artifact(&[y]).is_none());
     }
 
     #[test]
@@ -320,6 +361,48 @@ mod tests {
         assert_eq!(i.meta.classifier_versions, ["3.11"]);
         assert!(i.meta.requires_dist.contains("legacy-cgi"));
         assert!(python::excludes_as_upper_bound(i.meta.requires_python.as_deref().unwrap(), (3, 12)));
+    }
+
+    #[test]
+    fn compiled_only_release_parses_without_an_artifact() {
+        let v = json!({"info": {"name": "Native", "version": "2.0", "requires_python": ">=3.10"},
+            "urls": [file("native-2.0-cp313-cp313-manylinux_2_17_x86_64.whl", "bdist_wheel", "https://files.pythonhosted.org/p/n.whl"),
+                     file("native-2.0-cp313-cp313-win_amd64.whl", "bdist_wheel", "https://files.pythonhosted.org/p/w.whl")]});
+        let i = parse_info(&v).unwrap();
+        assert_eq!(i.version, "2.0", "the version is known even with nothing to scan");
+        assert!(i.artifact.is_none());
+        // A broken response is still an error, not "unsupported".
+        assert!(parse_info(&json!({"urls": []})).is_err());
+        assert!(parse_info(&json!({"info": {"name": "x", "version": "../1"}, "urls": []})).is_err());
+    }
+
+    #[test]
+    fn unsupported_release_is_stored_and_exported_as_unknown_with_a_reason() {
+        let d = std::env::temp_dir().join(format!("leapcheck-unsup-{}", uuid::Uuid::new_v4()));
+        let conn = crate::db::open(d.join("db.sqlite").to_str().unwrap()).unwrap();
+        let targets: Vec<String> = ["3.12", "3.13", "3.14"].iter().map(|s| s.to_string()).collect();
+        // An earlier scan of the same version is replaced, findings and components included.
+        let run = trace::Run::start(&conn, "scan_package", json!({})).unwrap();
+        let f = Finding { rule_id: "python.removed.cgi".into(), severity: "error".into(), confidence: "high".into(), message: "m".into(), file: "a.py".into(), line: 1, component: None, analyzer: "python".into() };
+        crate::store(&conn, &run.id, "pypi", "python", "native", "2.0", &[], &[], &[("3.13".into(), vec![f])], 0, &|_| false).unwrap();
+        store_unsupported(&conn, &run.id, "native", "2.0", &targets, UNSUPPORTED_NO_SOURCE).unwrap();
+        store_extra(&conn, "native", Some("Native"), json!({"rank": 7, "artifact": "none"})).unwrap();
+        let out = d.join("out");
+        crate::export(&conn, &out).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("v1/pypi/native/2.0.json")).unwrap()).unwrap();
+        for t in ["python:3.12", "python:3.13", "python:3.14"] {
+            assert_eq!(doc["targets"][t]["verdict"], "unknown", "{doc}");
+            assert_eq!(doc["targets"][t]["reason"], UNSUPPORTED_NO_SOURCE);
+            assert_eq!(doc["targets"][t]["findings"], json!([]));
+        }
+        assert_eq!(doc["metadata"]["artifact"], "none");
+        // A real scan later (e.g. a new release with a wheel) carries no reason.
+        crate::store(&conn, &run.id, "pypi", "python", "native", "2.0", &[], &[], &[("3.13".into(), vec![])], 0, &|_| false).unwrap();
+        crate::export(&conn, &out).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("v1/pypi/native/2.0.json")).unwrap()).unwrap();
+        assert_eq!(doc["targets"]["python:3.13"]["verdict"], "compatible");
+        assert!(doc["targets"]["python:3.13"].get("reason").is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

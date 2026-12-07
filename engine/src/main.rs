@@ -480,13 +480,13 @@ fn export(conn: &Connection, out: &Path) -> Result<usize> {
     for (pv, eco, name, version) in pvs {
         let mut targets = serde_json::Map::new();
         let mut scanned_at = String::new();
-        let mut rs = conn.prepare("SELECT id, target, verdict, errors, warnings, scanned_at FROM result WHERE package_version_id=?1 ORDER BY target")?;
-        let results: Vec<(i64, String, String, i64, i64, String)> =
-            rs.query_map(params![pv], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?;
+        let mut rs = conn.prepare("SELECT id, target, verdict, errors, warnings, scanned_at, reason FROM result WHERE package_version_id=?1 ORDER BY target")?;
+        let results: Vec<(i64, String, String, i64, i64, String, Option<String>)> =
+            rs.query_map(params![pv], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<Result<_, _>>()?;
         if results.is_empty() {
             continue;
         }
-        for (rid, target, verdict, errors, warnings, at) in results {
+        for (rid, target, verdict, errors, warnings, at, reason) in results {
             scanned_at = scanned_at.max(at);
             let mut fs = conn.prepare("SELECT rule_id, severity, confidence, message, file, line, component, analyzer FROM finding WHERE result_id=?1 ORDER BY severity, file, line")?;
             let findings: Vec<serde_json::Value> = fs
@@ -496,7 +496,12 @@ fn export(conn: &Connection, out: &Path) -> Result<usize> {
                         "component": r.get::<_, Option<String>>(6)?, "analyzer": r.get::<_, String>(7)?}))
                 })?
                 .collect::<Result<_, _>>()?;
-            targets.insert(target, json!({"verdict": verdict, "errors": errors, "warnings": warnings, "findings": findings}));
+            let mut t = json!({"verdict": verdict, "errors": errors, "warnings": warnings, "findings": findings});
+            // Only results with no scan behind them carry a reason (e.g. `unsupported_no_source`).
+            if let Some(reason) = reason {
+                t["reason"] = json!(reason);
+            }
+            targets.insert(target, t);
         }
         let comps: Vec<serde_json::Value> = conn
             .prepare("SELECT name, version, kind, path, detection, known_vulnerabilities FROM component WHERE package_version_id=?1 ORDER BY name")?

@@ -183,12 +183,23 @@ py_pkg() { # NAME VERSION
 # (counts only): a full night scans thousands of packages, and packages that cannot be scanned leave no
 # result file, so every night, full or incremental, retries and fails them again. That tail is what the
 # publish guards must tell apart from a real drop.
+# A "pynative:NAME:VERSION" entry is a PyPI release with compiled code only: `leapcheck scan-pypi` stores it
+# as `unknown` with reason unsupported_no_source (needs the network, so its export is written here as the
+# engine writes it) and the shard counts it as `unsupported`, neither ok nor failed.
 scan_night() {
   local night=$1 entries=$2 extra_ok=$3 tail_failed=$4 e kind slug ver shard eco db path ok
   local out="$work/$night"; rm -rf "$out"; mkdir -p "$out/shards" "$out/stats" "$out/db"
-  local -A oks=()
+  local -A oks=() unsup=()
   for e in $entries; do
     IFS=: read -r kind slug ver <<<"$e"
+    if [ "$kind" = pynative ]; then
+      mkdir -p "$out/shards/public-shard-py-0/v1/pypi/$slug"
+      jq -n --arg n "$slug" --arg v "$ver" '{reason: "unsupported_no_source", verdict: "unknown", errors: 0, warnings: 0, findings: []} as $t
+        | {schema: 1, ecosystem: "pypi", name: $n, version: $v, scanned_at: "2026-12-01T00:00:00Z", display_name: $n, active_installs: null,
+           engine_version: "sim", targets: {"python:3.12": $t, "python:3.13": $t, "python:3.14": $t}, components: [], requirements: [],
+           metadata: {rank: 9, artifact: "none"}}' > "$out/shards/public-shard-py-0/v1/pypi/$slug/$ver.json"
+      oks[py-0]=${oks[py-0]:-0}; unsup[py-0]=$(( ${unsup[py-0]:-0} + 1 )); continue
+    fi
     if [ "$kind" = pypi ]; then shard=py-0; eco=pypi; path=$(py_pkg "$slug" "$ver"); tg=3.12,3.13,3.14
     else shard=$(( ${#slug} % 2 )); eco="wordpress-$kind"; path=$(wp_pkg "$slug" "$ver"); tg=8.3,8.4,8.5; fi
     db="$out/db/shard-$shard.sqlite"
@@ -202,7 +213,8 @@ scan_night() {
     if [[ "$shard" == py-* ]]; then eco=pypi; ok=${shard#py-}; else eco=wordpress; ok=$shard; fi
     local add_ok=0 add_failed=0; [ "$ok" = 0 ] && { add_ok=$extra_ok; add_failed=$tail_failed; }
     jq -n --argjson shard "$ok" --arg eco "$eco" --argjson ok "$(( ${oks[$shard]} + add_ok ))" --argjson failed "$add_failed" \
-      '{shard: $shard, ecosystem: $eco, ok: $ok, failed: $failed, deferred: 0, release_zip: 0, retried_attempts: 0}' > "$out/stats/shard-$shard.json"
+      --argjson unsupported "${unsup[$shard]:-0}" \
+      '{shard: $shard, ecosystem: $eco, ok: $ok, failed: $failed, unsupported: $unsupported, deferred: 0, release_zip: 0, retried_attempts: 0}' > "$out/stats/shard-$shard.json"
   done
 }
 # night_env NIGHT MODE: SIM_* from the night's shard folders.
@@ -212,17 +224,18 @@ night_env() {
   SIM_TOTAL=$(find "$out/shards" -mindepth 1 -maxdepth 1 -name 'public-shard-[0-9]*' | wc -l)
   SIM_PY_TOTAL=$(find "$out/shards" -mindepth 1 -maxdepth 1 -name 'public-shard-py-*' | wc -l)
   SIM_TODO=$(jq -s '[.[] | select(.ecosystem != "pypi") | .ok + .failed] | add // 0' "$out"/stats/*.json)
-  SIM_PY_TODO=$(jq -s '[.[] | select(.ecosystem == "pypi") | .ok + .failed] | add // 0' "$out"/stats/*.json)
+  SIM_PY_TODO=$(jq -s '[.[] | select(.ecosystem == "pypi") | .ok + .failed + (.unsupported // 0)] | add // 0' "$out"/stats/*.json)
   export SIM_MODE SIM_PY_MODE SIM_TARGETS SIM_SCAN_OK_ALL SIM_PY_SCAN_OK_ALL SIM_TOTAL SIM_PY_TOTAL SIM_TODO SIM_PY_TODO
 }
 
 # Night 1: full scan, no previous site. Two versions of sim-alpha so the WordPress index lists both.
-scan_night n1 "plugin:sim-alpha:1.0 plugin:sim-alpha:1.1 plugin:sim-beta:2.0 plugin:sim-gamma:0.9 theme:sim-theme:1.0 pypi:sim-py-one:1.0 pypi:sim-py-two:0.5" 500 30
+scan_night n1 "plugin:sim-alpha:1.0 plugin:sim-alpha:1.1 plugin:sim-beta:2.0 plugin:sim-gamma:0.9 theme:sim-theme:1.0 pypi:sim-py-one:1.0 pypi:sim-py-two:0.5 pynative:sim-py-native:3.0" 500 30
 night_env n1 full
 make_plan "$work/n1/plan" none full full "$SIM_TODO" "$SIM_PY_TODO"
 run_publish n1 "" "$work/n1/shards" "$work/n1/stats" "$work/n1/plan"
 n1="$SIM_OUT"
-jq -e '.counts.plugins == 3 and .counts.themes == 1 and .counts.python == 2' "$n1/v1/_meta.json" > /dev/null \
+jq -e '.counts.plugins == 3 and .counts.themes == 1 and .counts.python == 3 and .counts.python_unsupported == 1
+       and .counts.python_scanned_ok == 502 and .counts.python_scan_failed == 30' "$n1/v1/_meta.json" > /dev/null \
   || { echo "error: night 1 counts are wrong"; jq .counts "$n1/v1/_meta.json"; exit 1; }
 
 # Night 2: incremental, on top of night 1's site. A new version of sim-alpha (1.1 is kept, 1.0 moves to
@@ -236,12 +249,19 @@ n2="$SIM_OUT"
 # The merged result must keep every package and every scanned version.
 fail=0
 check() { jq -e "$2" "$n2/$1" > /dev/null || { echo "error: $1 fails: $2"; jq -c . "$n2/$1" | head -c 600; echo; fail=1; }; }
-check v1/_meta.json '.counts.plugins == 3 and .counts.themes == 1 and .counts.python == 2 and .counts.versions == 7 and .counts.python_versions == 3 and .mode == "incremental"'
+check v1/_meta.json '.counts.plugins == 3 and .counts.themes == 1 and .counts.python == 3 and .counts.versions == 7 and .counts.python_versions == 4 and .counts.python_unsupported == 0 and .mode == "incremental"'
 check v1/wordpress-plugin/sim-alpha/index.json '.versions == ["1.1", "1.2"] and .latest == "1.2" and ([.older[].version] == ["1.0"])'
 check v1/wordpress-plugin/sim-beta/index.json '.versions == ["2.0", "2.1"] and .latest == "2.1"'
 check v1/wordpress-plugin/sim-gamma/index.json '.versions == ["0.9"]'
 check v1/pypi/sim-py-one/index.json '.versions == ["1.0", "1.1"] and .latest == "1.1" and (.results | keys) == ["1.0", "1.1"]'
 check v1/pypi/sim-py-two/index.json '.versions == ["0.5"] and (.results | keys) == ["0.5"]'
+# The compiled-only release stays on record, so the plan (which reads `results` keys) does not plan it again.
+check v1/pypi/sim-py-native/index.json '(.results | keys) == ["3.0"] and .results["3.0"].targets["python:3.13"] == {reason: "unsupported_no_source", verdict: "unknown", errors: 0, warnings: 0, findings: []}'
+page="$n2/python/sim-py-native/index.html"
+if ! grep -q 'noindex' "$page" || ! grep -q "Not checked: this release ships compiled code only, which LeapCheck's static scan can't read." "$page"; then
+  echo "error: $page lacks the noindex 'not checked' note"; fail=1
+fi
+! grep -q '/python/sim-py-native/' "$n2/sitemap.xml" || { echo "error: sitemap lists the compiled-only package"; fail=1; }
 [ "$fail" = 0 ] || exit 1
 
 # Night 3: the guards must still stop a real drop. Same scans as night 2, but 20 more failures than the

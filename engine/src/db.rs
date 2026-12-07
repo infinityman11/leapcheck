@@ -108,5 +108,10 @@ pub fn open(path: &str) -> Result<Connection> {
     if !has_extra {
         conn.execute("ALTER TABLE package_meta ADD COLUMN extra TEXT", [])?;
     }
+    // Why a result has no scan behind it (e.g. `unsupported_no_source`); NULL for scanned results.
+    let has_reason: bool = conn.prepare("SELECT 1 FROM pragma_table_info('result') WHERE name='reason'")?.exists([])?;
+    if !has_reason {
+        conn.execute("ALTER TABLE result ADD COLUMN reason TEXT", [])?;
+    }
     Ok(conn)
 }

@@ -140,7 +140,7 @@ jobs:
         run: |
           mkdir -p data logs
           log="logs/shard-$SHARD_ID.jsonl"
-          ok=0; failed=0; deferred=0; release_zip=0; retried=0
+          ok=0; failed=0; deferred=0; release_zip=0; retried=0; unsupported=0
           # release_zip entries: WordPress.org publishes this release only under its official download_link
           # (e.g. {slug}.zip when the stable tag is trunk). Download that link (HTTPS, downloads.wordpress.org
           # only, 80 MB cap like the engine), unpack it safely, and scan the folder with scan-dir under the
@@ -166,7 +166,9 @@ jobs:
           }
           # Up to 3 attempts per entry (2 retries, backoff 30 s then 90 s) for transient download or scan
           # errors. Not retried: a timeout (would take another 10-20 min), a 404 / unpublished version, or a
-          # PyPI release the engine cannot scan (no usable file, unsafe or oversized archive).
+          # PyPI release the engine cannot scan (unsafe or oversized archive). A PyPI release with no pure-Python
+          # wheel or sdist (compiled code only) is not a failure: the engine stores it as `unknown` with reason
+          # unsupported_no_source (so the plan skips that version from now on) and it is counted as `unsupported`.
           # After the last attempt the entry is recorded as failed (a failed run in the DB) and the shard
           # goes on; only a mostly-failed shard turns red (last step).
           deadline=$((SECONDS + SCAN_BUDGET_MIN * 60))
@@ -213,17 +215,19 @@ jobs:
                 retried=$((retried+1)); sleep $(( attempt == 1 ? 30 : 90 ))
               fi
             done
-            if [ "$done_ok" = true ]; then ok=$((ok+1)); else
+            if [ "$done_ok" = true ] && [ "$kind" = pypi ] && grep -q '"msg":"unsupported_no_source"' "$RUNNER_TEMP/attempt.err"; then
+              unsupported=$((unsupported+1))
+            elif [ "$done_ok" = true ]; then ok=$((ok+1)); else
               failed=$((failed+1)); echo "::warning::scan failed after retries: $kind $slug ${version:-latest} (see $log)"
             fi
             sleep 1 # be polite to downloads.wordpress.org / pypi.org
           done < "$RUNNER_TEMP/entries.jsonl"
           [ "$deferred" -eq 0 ] || echo "::warning::time budget reached: $deferred entries deferred to the next run"
-          echo "ok=$ok failed=$failed deferred=$deferred release_zip=$release_zip retried_attempts=$retried"
+          echo "ok=$ok failed=$failed unsupported=$unsupported deferred=$deferred release_zip=$release_zip retried_attempts=$retried"
           mkdir -p stats
           jq -n --argjson shard "$SHARD" --arg eco "$ECOSYSTEM" --argjson ok "$ok" --argjson failed "$failed" --argjson deferred "$deferred" \
-                --argjson release_zip "$release_zip" --argjson retried "$retried" \
-            '{shard: $shard, ecosystem: $eco, ok: $ok, failed: $failed, deferred: $deferred, release_zip: $release_zip, retried_attempts: $retried}' > "stats/shard-$SHARD_ID.json"
+                --argjson release_zip "$release_zip" --argjson retried "$retried" --argjson unsupported "$unsupported" \
+            '{shard: $shard, ecosystem: $eco, ok: $ok, failed: $failed, unsupported: $unsupported, deferred: $deferred, release_zip: $release_zip, retried_attempts: $retried}' > "stats/shard-$SHARD_ID.json"
           echo "SCAN_OK=$ok" >> "$GITHUB_ENV"
           echo "SCAN_FAILED=$failed" >> "$GITHUB_ENV"
 
