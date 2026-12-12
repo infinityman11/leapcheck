@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"3.9.3","name":"templately","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:29:44Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":2},"php:8.4":{"errors":0,"verdict":"issues","warnings":4},"php:8.5":{"errors":0,"verdict":"issues","warnings":6}},"version":"3.9.1"}],"schema":1,"versions":["3.9.2","3.9.3"]}

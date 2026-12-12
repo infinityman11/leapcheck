@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"4.8.6","name":"depicter","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-18T08:28:11Z","targets":{"php:8.3":{"errors":13,"verdict":"breaks","warnings":1},"php:8.4":{"errors":13,"verdict":"breaks","warnings":13},"php:8.5":{"errors":13,"verdict":"breaks","warnings":22}},"version":"4.8.4"}],"schema":1,"versions":["4.8.5","4.8.6"]}

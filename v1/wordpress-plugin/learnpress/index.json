@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"4.5.1","name":"learnpress","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-19T18:26:04Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":2},"php:8.4":{"errors":0,"verdict":"issues","warnings":2},"php:8.5":{"errors":0,"verdict":"issues","warnings":2}},"version":"4.4.15"}],"schema":1,"versions":["4.5.0","4.5.1"]}

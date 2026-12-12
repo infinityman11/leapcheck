@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"7.1.1","name":"jch-optimize","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:11:48Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":8},"php:8.4":{"errors":0,"verdict":"issues","warnings":14},"php:8.5":{"errors":0,"verdict":"issues","warnings":17}},"version":"6.1.1"}],"schema":1,"versions":["7.0.0","7.1.1"]}

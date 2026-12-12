@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"12.2.1","name":"wp-travel","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:43:08Z","targets":{"php:8.3":{"errors":2,"verdict":"breaks","warnings":1},"php:8.4":{"errors":2,"verdict":"breaks","warnings":3},"php:8.5":{"errors":2,"verdict":"breaks","warnings":6}},"version":"12.1.0"}],"schema":1,"versions":["12.2.0","12.2.1"]}

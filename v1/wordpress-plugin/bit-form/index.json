@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"3.7.0","name":"bit-form","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T09:57:41Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":2},"php:8.4":{"errors":0,"verdict":"issues","warnings":12},"php:8.5":{"errors":0,"verdict":"issues","warnings":14}},"version":"3.5.0"}],"schema":1,"versions":["3.6.0","3.7.0"]}
