@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"6.0.1","name":"robo-gallery","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:40:44Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":7},"php:8.4":{"errors":0,"verdict":"issues","warnings":7},"php:8.5":{"errors":0,"verdict":"issues","warnings":7}},"version":"5.2.6"}],"schema":1,"versions":["6.0.0","6.0.1"]}

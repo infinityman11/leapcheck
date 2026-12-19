@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"3.6.7","name":"wpide","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:44:35Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":1},"php:8.4":{"errors":0,"verdict":"issues","warnings":1},"php:8.5":{"errors":0,"verdict":"issues","warnings":1}},"version":"3.6.5"}],"schema":1,"versions":["3.6.6","3.6.7"]}
