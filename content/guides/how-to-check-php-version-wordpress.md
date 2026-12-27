@@ -2,7 +2,7 @@
 title: How to check which PHP version your WordPress site runs
 description: Find your site's PHP version in Site Health or your hosting panel, what the three numbers mean, and whether your version still gets security fixes.
 h1: How to check which PHP version your WordPress site runs
-updated: 2026-11-19
+updated: 2026-12-27
 ---
 
 **Short answer:** in your WordPress dashboard, go to **Tools → Site Health**, open the **Info** tab and expand the **Server** section. The line **PHP version** shows the version your site runs on right now. Your hosting control panel usually shows it too, and lets you change it.
@@ -56,7 +56,7 @@ As of 19 November 2026, the security support dates are:
 - **PHP 8.4**: security support until 31 December 2028.
 - **PHP 8.5**: security support until 31 December 2029.
 
-The PHP project's [PHP 8.6 schedule](https://wiki.php.net/todo/php86) planned the first 8.6 release for 19 November 2026. Check the supported versions page for its status; plugins and themes usually need some time to catch up with a brand-new branch.
+PHP 8.6 was released on 19 November 2026, according to the PHP project's [supported versions page](https://www.php.net/supported-versions.php). Plugins and themes usually need some time to catch up with a brand-new branch, so LeapCheck labels its 8.6 results as early results.
 
 WordPress itself also publishes a recommended PHP version on its [requirements page](https://wordpress.org/about/requirements/), and per-release support on its [PHP compatibility and WordPress versions page](https://make.wordpress.org/core/handbook/references/php-compatibility-and-wordpress-versions/).
 
