@@ -1,11 +1,11 @@
 ---
 title: PHP 8.2 end of life: what your web host may do
-description: When PHP 8.2 reaches end of life on 31 Dec 2026, hosts may upgrade sites, charge for old versions or keep them. What to expect and what to ask your host.
+description: Now that PHP 8.2 reached end of life on 31 Dec 2026, hosts may upgrade sites, charge for old versions or keep them. What to expect and what to ask your host.
 h1: PHP 8.2 end of life and your hosting: what happens, and what to ask
-updated: 2026-11-19
+updated: 2027-01-01
 ---
 
-**Short answer:** the PHP project stops releasing security fixes for PHP 8.2 on **31 December 2026** ([supported versions](https://www.php.net/supported-versions.php)). Nothing switches off on that date. What happens to your site next is decided by whoever runs your server: your host, or you. Hosts handle end-of-life PHP in different ways, and their own announcements are the only reliable source for what they will do. This guide explains the common approaches, so you know what to look for and what to ask.
+**Short answer:** the PHP project stopped releasing security fixes for PHP 8.2 on **31 December 2026** ([supported versions](https://www.php.net/supported-versions.php)). Nothing switched off on that date. What happens to your site next is decided by whoever runs your server: your host, or you. Hosts handle end-of-life PHP in different ways, and their own announcements are the only reliable source for what they will do. This guide explains the common approaches, so you know what to look for and what to ask.
 
 For the dates and what "end of life" means in general, start with [PHP 8.2 end of life](/guides/php-8-2-end-of-life/).
 

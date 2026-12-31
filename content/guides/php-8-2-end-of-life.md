@@ -1,11 +1,11 @@
 ---
 title: PHP 8.2 end of life (31 Dec 2026): WordPress guide
-description: PHP 8.2 security support ends on 31 December 2026. What that means for your WordPress site, which version to move to, and a safe 3-step plan.
+description: PHP 8.2 security support ended on 31 December 2026. What that means for your WordPress site, which version to move to, and a safe 3-step plan.
 h1: PHP 8.2 end of life (31 Dec 2026): what WordPress site owners need to do
-updated: 2026-11-19
+updated: 2027-01-01
 ---
 
-**Short answer:** PHP 8.2 gets its last security fixes until **31 December 2026**. After that date, the PHP project stops releasing fixes for it, even for security holes. Your site will not switch off on 1 January, but it will run on software that no longer gets patched. The safe move is to check your plugins and theme, then upgrade to PHP 8.3, 8.4 or 8.5 with a way to roll back.
+**Short answer:** PHP 8.2 got its last security fixes until **31 December 2026**. Since then, the PHP project no longer releases fixes for it, even for security holes. Your site did not switch off on 1 January, but it now runs on software that no longer gets patched. The safe move is to check your plugins and theme, then upgrade to PHP 8.3, 8.4 or 8.5 with a way to roll back.
 
 The official dates are on the PHP project's [supported versions page](https://www.php.net/supported-versions.php) and its [list of unsupported branches](https://www.php.net/eol.php).
 
@@ -14,20 +14,20 @@ The official dates are on the PHP project's [supported versions page](https://ww
 Each PHP version gets about two years of bug fixes, then security-only fixes. Since PHP 8.1, security support lasts until the end of the year four years after the release.
 
 - **PHP 8.1**: security support ended on 31 December 2025.
-- **PHP 8.2** (released December 2022): bug fixes ended on 31 December 2024; security support ends on **31 December 2026**.
+- **PHP 8.2** (released December 2022): bug fixes ended on 31 December 2024; security support ended on **31 December 2026**.
 - **PHP 8.3** (released November 2023): security support until 31 December 2027.
-- **PHP 8.4** (released 21 November 2024): bug fixes until 31 December 2026; security support until 31 December 2028.
+- **PHP 8.4** (released 21 November 2024): bug fixes ended on 31 December 2026; security support until 31 December 2028.
 - **PHP 8.5** (released 20 November 2025): security support until 31 December 2029.
 
 Check the [supported versions page](https://www.php.net/supported-versions.php) for the current state; the PHP project publishes any change there first.
 
 ## What "end of life" means, and what it doesn't
 
-**It means:** no more official PHP releases for 8.2. If a security problem is found in PHP 8.2 after 31 December 2026, the PHP project will not ship a fix for it.
+**It means:** no more official PHP releases for 8.2. If a security problem is found in PHP 8.2 now, the PHP project will not ship a fix for it.
 
 **It doesn't mean:**
 
-- Your site stops working on 1 January 2027. PHP 8.2 keeps running exactly as before.
+- Your site stopped working on 1 January 2027. PHP 8.2 keeps running exactly as before.
 - Your site is suddenly unsafe. The risk is that any PHP 8.2 security problem found after that date stays unfixed, so the risk grows over time.
 
 **What usually forces the change is your host.** Hosts decide which PHP versions they keep offering. When a version reaches end of life, a host may move sites to a newer version automatically, keep offering the old one for a while, or offer paid extended support. Read your host's emails and help pages, or ask their support team: "When will you stop offering PHP 8.2, and will you move my site automatically?" More questions to ask are in [PHP 8.2 end of life and your hosting](/guides/php-8-2-end-of-life-hosting/).
@@ -37,7 +37,7 @@ If your host upgrades PHP for you and a plugin is not ready, that is when sites 
 ## Which version should you move to?
 
 - **PHP 8.4** is a good default for most sites. It has security support until the end of 2028, and it has been out since November 2024, so plugin authors have had two years to test against it.
-- **PHP 8.3** is the smaller step from 8.2, with fewer changes. But its security support ends on 31 December 2027, so you will do this again next year.
+- **PHP 8.3** is the smaller step from 8.2, with fewer changes. But its security support ends on 31 December 2027, so you will do this again at the end of 2027.
 - **PHP 8.5** has the longest support (to the end of 2029), but it is the newest. Some plugins may still show deprecation notices on it.
 
 Whatever you pick, check your plugins against that exact version first. A plugin that works on 8.3 can still show problems on 8.4 or 8.5. See [what changed in PHP 8.3, 8.4 and 8.5](/guides/php-8-4-changes-wordpress/) for the details.

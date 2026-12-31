@@ -12,7 +12,7 @@ Check before you leap: see which plugins and themes are ready for PHP 8.3, 8.4 a
 
 == Description ==
 
-PHP 8.2 security support ends on 31 December 2026, and many hosts upgrade PHP for you. LeapCheck tells you, in seconds, whether your plugins and themes will keep working on PHP 8.3, 8.4 and 8.5.
+PHP 8.2 security support ended on 31 December 2026, and many hosts upgrade PHP for you. LeapCheck tells you, in seconds, whether your plugins and themes will keep working on PHP 8.3, 8.4 and 8.5.
 
 * **Instant results, no timeouts.** Public plugin and theme code is scanned in advance on our servers with the open-source PHPCompatibility rules. Your site only downloads the ready-made result files, so nothing heavy runs on your hosting.
 * **A clear answer:** "Safe to upgrade to PHP 8.4?" with a verdict per plugin and theme: compatible, issues (warnings), breaks, or not in the database yet.

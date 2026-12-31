@@ -2,7 +2,7 @@
 title: How to check which PHP version your WordPress site runs
 description: Find your site's PHP version in Site Health or your hosting panel, what the three numbers mean, and whether your version still gets security fixes.
 h1: How to check which PHP version your WordPress site runs
-updated: 2026-12-27
+updated: 2027-01-01
 ---
 
 **Short answer:** in your WordPress dashboard, go to **Tools → Site Health**, open the **Info** tab and expand the **Server** section. The line **PHP version** shows the version your site runs on right now. Your hosting control panel usually shows it too, and lets you change it.
@@ -48,10 +48,9 @@ So when people say "PHP 8.2 reaches end of life", they mean every 8.2.x release,
 
 The PHP project publishes the dates for every branch on its [supported versions page](https://www.php.net/supported-versions.php). Each branch first gets about two years of bug and security fixes ("active support"), then security fixes only, then nothing. Branches without any support are listed on the [unsupported branches page](https://www.php.net/eol.php).
 
-As of 19 November 2026, the security support dates are:
+As of 1 January 2027, the security support dates are:
 
-- **PHP 8.1 or older**: no longer supported. PHP 8.1 security support ended on 31 December 2025.
-- **PHP 8.2**: security fixes only, until **31 December 2026**. See [PHP 8.2 end of life](/guides/php-8-2-end-of-life/).
+- **PHP 8.2 or older**: no longer supported. PHP 8.2 security support ended on **31 December 2026**, and PHP 8.1's on 31 December 2025. See [PHP 8.2 end of life](/guides/php-8-2-end-of-life/).
 - **PHP 8.3**: security fixes only, until 31 December 2027.
 - **PHP 8.4**: security support until 31 December 2028.
 - **PHP 8.5**: security support until 31 December 2029.
@@ -63,7 +62,7 @@ WordPress itself also publishes a recommended PHP version on its [requirements p
 ## What to do with the number
 
 - **8.1 or older:** your site runs on PHP with no security fixes. Plan an upgrade now, and expect a bigger jump. Checking your plugins first matters even more.
-- **8.2:** you have until 31 December 2026 before security fixes stop. Ask your host what they will do after that date (see [what hosts do when PHP versions reach end of life](/guides/php-8-2-end-of-life-hosting/)), and plan your move to 8.3, 8.4 or 8.5.
+- **8.2:** security fixes stopped on 31 December 2026. Ask your host what they will do now (see [what hosts do when PHP versions reach end of life](/guides/php-8-2-end-of-life-hosting/)), and plan your move to 8.3, 8.4 or 8.5.
 - **8.3 or newer:** you are on a supported branch. Note its end date so the next upgrade doesn't surprise you.
 
 Before you switch, find out which of your plugins and theme are ready for the version you want. You can look up public plugins in our [plugin results](/plugins/), or [get the free LeapCheck plugin](/get/) to check everything installed on your site at once. If a plugin turns out not to be ready, see [what to do when a plugin isn't compatible with PHP 8.4](/guides/php-8-4-wordpress-plugins-not-compatible/).
