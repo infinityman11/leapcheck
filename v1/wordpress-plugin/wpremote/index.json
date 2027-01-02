@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"6.86","name":"wpremote","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-20T10:28:17Z","targets":{"php:8.3":{"errors":0,"verdict":"compatible","warnings":0},"php:8.4":{"errors":0,"verdict":"compatible","warnings":0},"php:8.5":{"errors":0,"verdict":"issues","warnings":5}},"version":"6.83"}],"schema":1,"versions":["6.85","6.86"]}

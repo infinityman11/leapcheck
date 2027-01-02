@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"1.0.14","name":"manage","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-22T10:31:04Z","targets":{"php:8.3":{"errors":0,"verdict":"compatible","warnings":0},"php:8.4":{"errors":0,"verdict":"issues","warnings":7},"php:8.5":{"errors":0,"verdict":"issues","warnings":7}},"version":"1.0.12"}],"schema":1,"versions":["1.0.13","1.0.14"]}

@@ -1,0 +1,1 @@
+{"ecosystem":"wordpress-plugin","latest":"3.5.1","name":"tablepress","older":[{"engine_version":"0.1.0","scanned_at":"2026-11-18T08:33:23Z","targets":{"php:8.3":{"errors":0,"verdict":"issues","warnings":7},"php:8.4":{"errors":0,"verdict":"issues","warnings":7},"php:8.5":{"errors":0,"verdict":"issues","warnings":7}},"version":"3.4.1"}],"schema":1,"versions":["3.5","3.5.1"]}
